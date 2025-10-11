@@ -2,6 +2,7 @@
 #include "header/cpu/portio.h"
 #include "header/text/framebuffer.h"
 #include "header/stdlib/string.h"
+#include "src/header/cpu/interrupt.h"
 
 
 const char keyboard_scancode_1_to_ascii_map[256] = {
