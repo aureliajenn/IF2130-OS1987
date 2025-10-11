@@ -153,6 +153,4 @@ void pic_remap(void);
  * @param frame Information about CPU during interrupt is raised
  */
 void main_interrupt_handler(struct InterruptFrame frame);
-void activate_keyboard_interrupt(void);
-
 #endif

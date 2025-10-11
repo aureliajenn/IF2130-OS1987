@@ -3,12 +3,12 @@
 #include "header/cpu/interrupt.h"
 #include <string.h> 
 
-// Deklarasi tabel ISR dari file assembly (intsetup.s)
+// Deklarasi ISR tabel dari file intsetup.s
 extern void* isr_stub_table[];
 
-// Variabel global untuk tabel IDT dan pointernya (IDTR)
-struct InterruptDescriptorTable idt;
-struct IDTR idt_ptr;
+// Global variabel buat tabel IDT dan pointernya (IDTR)
+struct InterruptDescriptorTable interrupt_descriptor_table;
+struct IDTR _idt_idtr;
 
 void set_interrupt_gate(uint8_t int_vector, void* handler_address, uint16_t gdt_seg_selector, uint8_t privilege);
 
@@ -25,19 +25,19 @@ void initialize_idt(void) {
      * Privilege: 0
      */
     
-    memset(&idt, 0, sizeof(struct InterruptDescriptorTable));
+    memset(&interrupt_descriptor_table, 0, sizeof(struct InterruptDescriptorTable));
 
     // Isi semua 256 entri IDT dengan handler dari assembly
     for (int i = 0; i < 256; i++) {
         set_interrupt_gate(i, isr_stub_table[i], GDT_KERNEL_CODE_SEGMENT_SELECTOR, 0);
     }
 
-    // Siapkan pointer IDTR
-    idt_ptr.size    = sizeof(struct InterruptDescriptorTable) - 1;
-    idt_ptr.address = (uint32_t)&idt;
+    // IDTR
+    _idt_idtr.size    = sizeof(struct InterruptDescriptorTable) - 1;
+    _idt_idtr.address = (uint32_t)&interrupt_descriptor_table;
 
     //Load IDT ke register CPU
-    __asm__ volatile("lidt %0" : : "m"(idt_ptr));
+    __asm__ volatile("lidt %0" : : "m"(_idt_idtr));
 
     //Mengaktifkan interrupt
     __asm__ volatile("sti");
@@ -49,18 +49,17 @@ void set_interrupt_gate(
     uint16_t gdt_seg_selector, 
     uint8_t  privilege
 ) {
-    struct IDTGate *idt_int_gate = &idt.table[int_vector];
+    struct IDTGate *idt_int_gate = &interrupt_descriptor_table.table[int_vector];
     // TODO : Set handler offset, privilege & segment
     // Use &-bitmask, bitshift, and casting for offset 
 
     // Target system 32-bit and flag this as valid interrupt gate
-
     idt_int_gate->offset_low      = (uint32_t)handler_address & 0xFFFF;
     idt_int_gate->segment         = gdt_seg_selector;
     idt_int_gate->_reserved       = 0;
     idt_int_gate->_r_bit_1        = INTERRUPT_GATE_R_BIT_1;
     idt_int_gate->_r_bit_2        = INTERRUPT_GATE_R_BIT_2;
-    idt_int_gate->gate_32         = 1; // Menandakan ini adalah 32-bit gate
+    idt_int_gate->gate_32         = 1; // Menandakan 32-bit gate
     idt_int_gate->_r_bit_3        = INTERRUPT_GATE_R_BIT_3;
     idt_int_gate->privilege       = privilege;
     idt_int_gate->valid_bit       = 1; // P-flag (Present)

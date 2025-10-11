@@ -1,7 +1,6 @@
 #include "header/cpu/interrupt.h"
 #include "header/cpu/portio.h"
-
-void keyboard_isr(void);
+#include "header/driver/keyboard.h"
 
 void io_wait(void)
 {
@@ -48,14 +47,13 @@ void main_interrupt_handler(struct InterruptFrame frame)
     switch (frame.int_number)
     {
         case PIC1_OFFSET + IRQ_KEYBOARD:
-            keyboard_isr();         // Panggil handler spesifik untuk keyboard
-            pic_ack(IRQ_KEYBOARD);  // Kirim sinyal ACK bahwa IRQ 1 sudah ditangani
+            keyboard_isr();         
+            pic_ack(IRQ_KEYBOARD);  // Mengirim sinyal bahwa IRQ 1 udah ditanganin
             break;
         
-        // Nanti akan ditambahkan case untuk timer di sini (IRQ 0)
         
         default:
-            // Menangani interrupt lain jika ada (untuk saat ini biarkan kosong)
+            // Buat menangani interrupt lain
             break;
     }
 }
