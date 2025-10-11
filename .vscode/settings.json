@@ -1,3 +1,6 @@
 {
     "debug.onTaskErrors": "debugAnyway",
+    "files.associations": {
+        "interrupt.h": "c"
+    },
 }
