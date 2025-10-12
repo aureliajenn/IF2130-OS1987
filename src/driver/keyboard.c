@@ -122,7 +122,7 @@ void keyboard_isr(void) {
         case KEY_LSHIFT:
         case KEY_RSHIFT:
             keyboard_state.shift_pressed = true;
-            break;
+            break; 
         case KEY_LSHIFT_RELEASE:
         case KEY_RSHIFT_RELEASE:
             keyboard_state.shift_pressed = false;
