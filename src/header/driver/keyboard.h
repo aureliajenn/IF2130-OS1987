@@ -4,26 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "header/cpu/interrupt.h"
 
-
-// #define KEY_CAPSLOCK            0xF1
-// #define KEY_LSHIFT              0x2A
-// #define KEY_LCTRL               0x1D
-// #define KEY_LALT                0xF4
-// #define KEY_LWIN                0xF5
-// #define KEY_RSHIFT              0x36
-// #define KEY_RCTRL               0x1D
-// #define KEY_RALT                0xF8
-// #define KEY_RWIN                0xF9
-// #define KEY_ALEFT               0xFA
-// #define KEY_ARIGHT              0xFB
-// #define KEY_AUP                 0xFC
-// #define KEY_ADOWN               0xFD
-// #define KEY_LSHIFT_RELEASE      0xAA
-// #define KEY_RSHIFT_RELEASE      0xB6
-// #define KEY_LCTRL_RELEASED      0x9D
-// #define KEY_RCTRL_RELEASED      0x9D
 #define EXT_SCANCODE_UP        0x48
 #define EXT_SCANCODE_DOWN      0x50
 #define EXT_SCANCODE_LEFT      0x4B

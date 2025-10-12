@@ -1,6 +1,9 @@
 {
     "debug.onTaskErrors": "debugAnyway",
     "files.associations": {
-        "keyboard.h": "c"
+        "keyboard.h": "c",
+        "interrupt.h": "c",
+        "idt.h": "c",
+        "framebuffer.h": "c"
     },
 }
