@@ -1,7 +1,7 @@
 #include "header/cpu/idt.h"
 #include "header/cpu/gdt.h" 
 #include "header/cpu/interrupt.h"
-#include <string.h> 
+#include "header/stdlib/string.h" 
 
 // Deklarasi ISR tabel dari file intsetup.s
 extern void* isr_stub_table[];
