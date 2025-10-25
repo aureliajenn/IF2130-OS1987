@@ -7,9 +7,11 @@
 #include "header/cpu/interrupt.h"
 #include "header/cpu/idt.h"
 #include "header/driver/disk.h"
+#include "header/filesystem/ext2.h"
 
 
 void kernel_setup(void) {
+
     load_gdt(&_gdt_gdtr);
 
     //ini buat tes driver keyboard
@@ -19,9 +21,12 @@ void kernel_setup(void) {
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
 
-    struct BlockBuffer b;
-    for (int i = 0; i < 512; i++) b.buf[i] = i % 16;
-    write_blocks(&b, 0, 1);
+    initialize_filesystem_ext2();
+
+    // Di command dulu biar gak menimpa hasil create_ext2()
+    // struct BlockBuffer b;
+    // for (int i = 0; i < 512; i++) b.buf[i] = i % 16;
+    // write_blocks(&b, 0, 1);   
     while (true);
 
     // INI UNTUK CH 1
