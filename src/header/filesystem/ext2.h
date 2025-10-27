@@ -196,6 +196,7 @@ struct EXT2InodeTable
 struct EXT2DirectoryEntry
 {
     uint32_t inode; // 32bit value indicating the inode number of the file entry. A value of 0 indicate that the entry is not used.
+    
     /**
      * 16bit unsigned displacement to the next directory entry from the start of the current directory entry.
      * This field must have a value at least equal to the length of the current record.
@@ -207,12 +208,18 @@ struct EXT2DirectoryEntry
     /**
      * 8bit value indicating the length of the file name.
      */
-    uint16_t name_len;
+    uint8_t name_len;
 
     /**
      * 8bit unsigned value used to indicate file type.
      */
     uint8_t file_type;
+
+    /**
+     * 256 byte character file name, wont write 256 bytes to memory
+     * Max stirng length is 255 bytes with null terminator
+     */
+    char name[255];
 
 }__attribute__((packed));
 
@@ -317,14 +324,14 @@ bool is_directory_empty(uint32_t inode);
  * @param request buf point to struct EXT2 Directory
  * @return Error code: 0 success - 1 not a folder - 2 not found - 3 parent folder invalid - -1 unknown
  */
-int8_t read_directory(struct EXT2DriverRequest *prequest);
+int8_t read_directory(struct EXT2DriverRequest *request);
 
 /**
  * @brief EXT2 read, read a file from file system
  * @param request All attribute will be used except is_dir for read, buffer_size will limit reading count
  * @return Error code: 0 success - 1 not a file - 2 not enough buffer - 3 not found - 4 parent folder invalid - -1 unknown
  */
-int8_t read(struct EXT2DriverRequest request);
+int8_t read (struct EXT2DriverRequest *request);
 
 /**
  * @brief EXT2 write, write a file or a folder to file system
@@ -394,5 +401,11 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_b
  * @param inode location of the node
  */
 void sync_node(struct EXT2Inode *node, uint32_t inode);
+
+/**
+ * @brief checks if directory exists
+ * @param inode inode of the directory
+ */
+bool if_dir_exist(uint32_t inode);
 
 #endif
