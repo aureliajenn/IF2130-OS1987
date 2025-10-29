@@ -23,11 +23,31 @@ void kernel_setup(void) {
 
     initialize_filesystem_ext2();
 
+    struct EXT2DriverRequest test = {
+        .buf = "Hello wordl",
+        .name = "testFIle",
+        .name_len = 8,
+        .parent_inode = 2,
+        .is_directory = false
+    };
+
+    write(&test);
+
+    // framebuffer_write(0, 0, 'a' + ret, 0, 0xF);
+
+    // for (uint32_t i = 0; i < 100000; i++) {
+    //     if (if_dir_exist(i)) {
+    //         framebuffer_write(1, 0, 'a' + if_dir_exist(i), 0, 0xF);
+    //     }
+    // }
+
+    // framebuffer_write(2, 0, 'a' + is_empty_storage(), 0, 0xF);
+
     // Di command dulu biar gak menimpa hasil create_ext2()
     // struct BlockBuffer b;
-    // for (int i = 0; i < 512; i++) b.buf[i] = i % 16;
-    // write_blocks(&b, 0, 1);   
-    while (true);
+    // for (int i = 0; i < 512; i++) b.buf[i] = 'a' + i % 16;
+    // write_blocks(&b, 5, 1);   
+    // while (true);
 
     // INI UNTUK CH 1
     // int row = 0, col = 0;
