@@ -24,14 +24,21 @@ void kernel_setup(void) {
     initialize_filesystem_ext2();
 
     struct EXT2DriverRequest test = {
-        .buf = "Hello wordl",
-        .name = "testFIle",
+        .buf = "Hello world",
+        .name = "testFile",
         .name_len = 8,
         .parent_inode = 2,
-        .is_directory = false
+        .is_directory = false,
+        .buffer_size = 11
     };
 
-    write(&test);
+    int8_t ret = write(&test);
+
+    // Tampilkan return value ke layar QEMU
+    // 'a' + 0 = 'a' (jika sukses)
+    // 'a' + 1 = 'b' (jika file already exist)
+    // 'a' + 2 = 'c' (jika parent invalid)
+    framebuffer_write(0, 0, 'a' + ret, 0, 0xF);
 
     // framebuffer_write(0, 0, 'a' + ret, 0, 0xF);
 
