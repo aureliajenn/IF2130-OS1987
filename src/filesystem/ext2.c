@@ -962,7 +962,6 @@ uint8_t delete_dir_entry(uint32_t parent_inode, uint32_t entry_inode){
 void create_ext2(void) {
     struct BlockBuffer blk; 
 
-    // Signature → block 0 (512 byte penuh)
     memset(&blk, 0, sizeof blk);
     memcpy(blk.buf, fs_signature, BLOCK_SIZE);
     write_blocks(&blk, BOOT_SECTOR, 1);
@@ -970,7 +969,6 @@ void create_ext2(void) {
     memset(&blk, 0, sizeof blk);
     write_blocks(&blk, 1, 1);
 
-    // Superblock minimal → block 2
     memset(&ext2_sb, 0, sizeof ext2_sb);
     const uint32_t groups           = GROUPS_COUNT;
     const uint32_t blocks_per_group = BLOCKS_PER_GROUP;
@@ -985,9 +983,8 @@ void create_ext2(void) {
     ext2_sb.s_free_blocks_count   = total_blocks;
     ext2_sb.s_free_inodes_count   = total_inodes;
 
-    // first_data_block menunjuk lokasi SB 
     ext2_sb.s_first_data_block    = 2;
-    ext2_sb.s_first_ino           = 1;      // root index (dibuat di 2.6)
+    ext2_sb.s_first_ino           = 1;
 
     ext2_sb.s_blocks_per_group    = blocks_per_group;
     ext2_sb.s_frags_per_group     = blocks_per_group;
@@ -998,12 +995,12 @@ void create_ext2(void) {
 
     memset(&blk, 0, sizeof blk);
     memcpy(blk.buf, &ext2_sb, sizeof ext2_sb);
-    write_blocks(&blk, 2, 1);                                  // SB di block 2
+    write_blocks(&blk, 2, 1);
 
     memset(&ext2_bgdt, 0, sizeof ext2_bgdt);
     memset(&blk, 0, sizeof blk);
     memcpy(blk.buf, &ext2_bgdt, sizeof ext2_bgdt);
-    write_blocks(&blk, 3, 1);                             // BGDT di block 3     
+    write_blocks(&blk, 3, 1);    
 	uint32_t current_block = 4; 
     
     for (uint32_t i = 0; i < GROUPS_COUNT; i++) {
@@ -1072,16 +1069,16 @@ void initialize_filesystem_ext2(void) {
     }
     struct BlockBuffer blk = {0};
 
-    read_blocks(&blk, 2, 1);                                   // load SB
+    read_blocks(&blk, 2, 1);
     memcpy(&ext2_sb, blk.buf, sizeof ext2_sb);
 
-    read_blocks(&blk, 3, 1);                                   // load BGDT
+    read_blocks(&blk, 3, 1);
     memcpy(&ext2_bgdt, blk.buf, sizeof ext2_bgdt);
 }
 
 bool is_empty_storage(void) {
     struct BlockBuffer boot = {0};
-    read_blocks(&boot, BOOT_SECTOR, 1);                 // BOOT_SECTOR = 0
+    read_blocks(&boot, BOOT_SECTOR, 1);
     return memcmp(boot.buf, fs_signature, BLOCK_SIZE) != 0;
 }
 
@@ -1166,15 +1163,12 @@ int8_t read_directory(struct EXT2DriverRequest *request){
 
 	memset(&data_block,0x0,BLOCK_SIZE);
 
-	// handle single indirect block
 	if(req_metadata.i_block[12] == 0)return 0;
 	read_blocks(&b_ptrs_of_indr,req_metadata.i_block[12],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 	
-	// iterate through every pointers of indirect
 	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
 
 		if(ptrs_direct[i] == 0) continue;
@@ -1186,27 +1180,21 @@ int8_t read_directory(struct EXT2DriverRequest *request){
 	memset(&data_block,0x0,BLOCK_SIZE);
 	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
 
-	// handle double indirect block
 	if(req_metadata.i_block[13] == 0)return 0;
 	read_blocks(&indr_ptrs_of_d,req_metadata.i_block[13],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
 	
-	// iterate through every indr of double
 	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
 
 		if(ptrs_indr[i] == 0) continue;
 
-		// handle single indirect block
 		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
 
-		// cast to uint32_t
 		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 		
-		// iterate through every pointers of indirect
 		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
 
 			if(ptrs_direct[j] == 0) continue;
@@ -1235,39 +1223,28 @@ int8_t read_directory(struct EXT2DriverRequest *request){
 	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
 	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
 
-	// handle triple indirect block
 	if(req_metadata.i_block[14] == 0)return 0;
 	read_blocks(&double_indr_ptrs_of_t,req_metadata.i_block[14],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
 
-	// iterate through every double of triple
 	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
 
 		if(ptrs_double[i]==0)continue;
-
-		// handle double indirect block
 		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
 
-		// cast to uint32_t
 		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
 		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
 		
-		// iterate through every indr of double
 		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
 
 			if(ptrs_indr[k] == 0) continue;
-
-			// handle single indirect block
 			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
 
-			// cast to uint32_t
 			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 			
-			// iterate through every pointers of indirect
 			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
 
 				if(ptrs_direct[j] == 0) continue;
@@ -1357,15 +1334,12 @@ int8_t read(struct EXT2DriverRequest *request){
 
 	memset(&data_block,0x0,BLOCK_SIZE);
 
-	// handle single indirect block
 	if(req_metadata.i_block[12] == 0)return 0;
 	read_blocks(&b_ptrs_of_indr,req_metadata.i_block[12],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 	
-	// iterate through every pointers of indirect
 	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
 
 		if(ptrs_direct[i] == 0) continue;
@@ -1391,27 +1365,21 @@ int8_t read(struct EXT2DriverRequest *request){
 	memset(&data_block,0x0,BLOCK_SIZE);
 	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
 
-	// handle double indirect block
 	if(req_metadata.i_block[13] == 0)return 0;
 	read_blocks(&indr_ptrs_of_d,req_metadata.i_block[13],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
 	
-	// iterate through every indr of double
 	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
 
 		if(ptrs_indr[i] == 0) continue;
 
-		// handle single indirect block
 		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
 
-		// cast to uint32_t
 		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 		
-		// iterate through every pointers of indirect
 		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
 
 			if(ptrs_direct[j] == 0) continue;
@@ -1440,39 +1408,30 @@ int8_t read(struct EXT2DriverRequest *request){
 	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
 	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
 
-	// handle triple indirect block
 	if(req_metadata.i_block[14] == 0)return 0;
 	read_blocks(&double_indr_ptrs_of_t,req_metadata.i_block[14],1);
 
-	// cast to uint32_t
 	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
 	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
 
-	// iterate through every double of triple
 	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
 
 		if(ptrs_double[i]==0)continue;
 
-		// handle double indirect block
 		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
 
-		// cast to uint32_t
 		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
 		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
 		
-		// iterate through every indr of double
 		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
 
 			if(ptrs_indr[k] == 0) continue;
 
-			// handle single indirect block
 			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
 
-			// cast to uint32_t
 			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
 			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
 			
-			// iterate through every pointers of indirect
 			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
 
 				if(ptrs_direct[j] == 0) continue;
@@ -1501,8 +1460,6 @@ int8_t read(struct EXT2DriverRequest *request){
 };
 
 int8_t write(struct EXT2DriverRequest *request){
-
-	// read the dir table first, implement!
 	
 	// if inode is not in range
 	if(request->parent_inode <= 0 || request->parent_inode > INODES_PER_GROUP*GROUPS_COUNT){
@@ -1540,7 +1497,6 @@ int8_t write(struct EXT2DriverRequest *request){
 	uint32_t max_free = 0;
 	uint32_t prefered_bgd = bgd;
 
-	// find bgd with most empty blocks first
 	for(uint32_t i = 0; i < GROUPS_COUNT; i++){
 		if(max_free < ext2_bgdt.table[i].bg_free_blocks_count){
 			max_free = ext2_bgdt.table[i].bg_free_blocks_count;
@@ -1559,7 +1515,6 @@ int8_t write(struct EXT2DriverRequest *request){
 	}
     sync_node(&inode, inode_idx);
 
-	// FIXED BUFFER OVERFLOW FROM MEMCPY 
 	if(i_entry > INODES_PER_TABLE){
 		i_table_entry+=1;
 		i_entry=0;
