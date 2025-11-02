@@ -52,8 +52,8 @@ struct EXT2DriverRequest
     uint8_t name_len; 
     uint32_t parent_inode; 
     uint32_t buffer_size; 
-
     bool is_directory; 
+    
 }__attribute__((packed));
 
 /**
@@ -316,14 +316,14 @@ bool is_directory_empty(uint32_t inode);
  * @param request buf point to struct EXT2 Directory
  * @return Error code: 0 success - 1 not a folder - 2 not found - 3 parent folder invalid - -1 unknown
  */
-int8_t read_directory(struct EXT2DriverRequest *prequest);
+int8_t read_directory(struct EXT2DriverRequest *request);
 
 /**
  * @brief EXT2 read, read a file from file system
  * @param request All attribute will be used except is_dir for read, buffer_size will limit reading count
  * @return Error code: 0 success - 1 not a file - 2 not enough buffer - 3 not found - 4 parent folder invalid - -1 unknown
  */
-int8_t read(struct EXT2DriverRequest request);
+int8_t read(struct EXT2DriverRequest *request);
 
 /**
  * @brief EXT2 write, write a file or a folder to file system

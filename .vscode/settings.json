@@ -4,6 +4,7 @@
         "keyboard.h": "c",
         "interrupt.h": "c",
         "idt.h": "c",
-        "framebuffer.h": "c"
+        "framebuffer.h": "c",
+        "ext2.h": "c"
     },
 }
