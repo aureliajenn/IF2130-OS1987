@@ -66,12 +66,12 @@ struct PageDirectoryEntry {
     uint16_t global_page    : 1;
     uint16_t reserved_1 : 3;
     uint16_t pat:1;
-    uint16_t address: 4;
-    uint16_t reserved_2:5;
+    uint16_t higher_address: 8;
+    uint16_t reserved_2:1;
     uint16_t lower_address: 10;
-    uint8_t higher_address;
-    uint8_t reserved_3;
-    uint16_t reserved_4;
+    // uint16_t higher_address: 8;
+    // uint8_t reserved_3;
+    // uint16_t reserved_4;
 } __attribute__((packed));
 
 /**
