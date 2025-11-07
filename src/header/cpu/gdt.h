@@ -85,4 +85,7 @@ struct GDTR
     struct GlobalDescriptorTable *address;
 } __attribute__((packed));
 
+// Set GDT_TSS_SELECTOR with proper TSS values, accessing _interrupt_tss_entry
+void gdt_install_tss(void);
+
 #endif

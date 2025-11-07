@@ -64,28 +64,39 @@ int main(int argc, char *argv[]) {
     struct EXT2DriverRequest request;
     struct EXT2DriverRequest reqread;
     printf("Filename       : %s\n", name);
+    uint32_t filename_length = 0;
+    while(name[filename_length] != '\0'){
+        filename_length++;
+    }
     printf("Filename length: %d\n", filename_length);
 
     request.buf = file_buffer;
     request.buffer_size = filesize;
     request.name = name;
     request.name_len = filename_length;
-    request.is_directory = FALSE;
+    request.is_directory = false;
     sscanf(argv[2], "%u", &request.parent_inode);
     sscanf(argv[1], "%s", request.name);
 
     reqread = request;
+
+    uint8_t* read_buffer = malloc(4*1024*1024);
+
     reqread.buf = read_buffer;
-    int retcode = read(reqread);
-    if (retcode == 0)
+    int retcode = read(&reqread);
+
+    bool is_replace = false;
+
+    if (retcode == 0 || !memcmp(request.name,"shell",5))
     {
-        bool same = TRUE;
+        bool same = true;
         for (uint32_t i = 0; i < filesize; i++)
         {
             if (read_buffer[i] != file_buffer[i])
             {
                 printf("not same\n");
-                same = FALSE;
+                is_replace = true;
+                same = false;
                 break;
             }
         }
@@ -94,7 +105,8 @@ int main(int argc, char *argv[]) {
             printf("same\n");
         }
     }
-
+    printf("parent inode: %d\n",request.parent_inode);
+    
     retcode = write(&request);
     if (retcode == 1 && is_replace)
     {
