@@ -9,6 +9,7 @@
 #include "header/cpu/idt.h"
 #include "header/driver/disk.h"
 #include "header/filesystem/ext2.h"
+#include "header/memory/paging.h"
 uint8_t current_row = 0;
 uint8_t current_col = 0;
 
@@ -25,7 +26,7 @@ void kernel_setup(void) {
     initialize_idt();
     activate_keyboard_interrupt();
     framebuffer_clear();
-    
+
     // Initialize cursor position
     current_row = 0;
     current_col = 0;
@@ -43,8 +44,29 @@ void kernel_setup(void) {
     // };
     
     // int8_t result2 = write(&req2);
-    
-    while(1);
+    gdt_install_tss();
+    set_tss_register();
+
+    // Allocate first 4 MiB virtual memory
+    paging_allocate_user_page_frame(&_paging_kernel_page_directory, (uint8_t*) 0);
+
+    // Write shell into memory
+    struct EXT2DriverRequest request = {
+        .buf                   = (uint8_t*) 0,
+        .name                  = "shell",
+        .parent_inode          = 2,
+        .buffer_size           = 0x100000,
+        .name_len              = 5,
+    };
+    read(&request);
+
+
+    // Set TSS $esp pointer and jump into shell 
+    set_tss_kernel_current_stack();
+    kernel_execute_user_program((void*) 0);
+
+       
+    while(true);
 
     // Di command dulu biar gak menimpa hasil create_ext2()
     // struct BlockBuffer b;

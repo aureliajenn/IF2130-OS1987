@@ -85,19 +85,19 @@ struct GlobalDescriptorTable global_descriptor_table = {
             .base_high = 0,
         },
         {
-            .segment_low = sizeof(struct TSSEntry),
-            .base_low = 0,      // Base akan di-set oleh gdt_install_tss
-            .base_mid = 0,
-            .type_bit = 0x9,    // 1001: 32-bit TSS (Available)
-            .non_system = 0,    // S-flag: System segment
-            .privilege = 0,     // DPL: Ring 0 (Harus 0)
-            .valid_bit = 1,     // P-flag: Present
-            .segment_high = (sizeof(struct TSSEntry) & (0xF << 16)) >> 16,
-            .avl = 0,
-            .long_mode = 0,     // L bit
-            .opr_32_bit = 1,    // D/B-flag: 1 (untuk 32-bit TSS)
-            .granularity = 0,   // G-flag: Limit dalam bytes
-            .base_high = 0,
+            .segment_high      = (sizeof(struct TSSEntry) & (0xF << 16)) >> 16,
+            .segment_low       = sizeof(struct TSSEntry),
+            .base_high         = 0,
+            .base_mid          = 0,
+            .base_low          = 0,
+            .non_system        = 0,    // S bit
+            .type_bit          = 0x9,
+            .privilege         = 0,    // DPL
+            .valid_bit         = 1,    // P bit
+            .opr_32_bit        = 1,    // D/B bit
+            .long_mode         = 0,    // L bit
+            .granularity       = 0,    // G bit
+
         },
         {0}
     }
