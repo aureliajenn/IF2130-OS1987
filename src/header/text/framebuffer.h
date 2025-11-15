@@ -32,6 +32,11 @@
 void framebuffer_write(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg);
 
 /**
+ * Get framebuffer value at position (row, col)
+*/
+uint8_t framebuffer_read(uint8_t row, uint8_t col);
+
+/**
  * Set cursor to specified location. Row and column starts from 0
  * 
  * @param r row
@@ -40,11 +45,43 @@ void framebuffer_write(uint8_t row, uint8_t col, char c, uint8_t fg, uint8_t bg)
 void framebuffer_set_cursor(uint8_t r, uint8_t c);
 
 /**
+ * Get current cursor location. Position is defined as r * width + c
+*/
+uint16_t framebuffer_get_cursor();
+
+/**
  * Set all cell in framebuffer character to 0x00 (empty character)
  * and color to 0x07 (gray character & black background)
  * Extra note: It's allowed to use different color palette for this
  *
  */
 void framebuffer_clear(void);
+
+/**
+ * Scroll framebuffer up by 1 row
+ * The last row will be cleared
+*/
+void framebuffer_scrollup(void);
+
+/**
+ * Scroll framebuffer down by 1 row
+ * The last row will be cleared
+*/
+void framebuffer_scrolldown(void);
+
+/**
+ * Adding a newline to the framebuffer
+*/
+void framebuffer_newline(void);
+
+/**
+ * Put a character to the framebuffer at the current cursor position 
+ * get cursor position by: framebuffer state or get_cursor_position
+ * move the cursor to the next position
+ * If the cursor is at the end of the line, it will move to the next line
+ * @param c character to be printed
+ * @param fg_color foreground color
+*/
+void framebuffer_put(char c, uint8_t fg_color);
 
 #endif

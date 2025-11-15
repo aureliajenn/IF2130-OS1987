@@ -18,8 +18,6 @@
 extern struct PageDirectory _paging_kernel_page_directory;
 
 
-
-
 /**
  * Page Directory Entry Flag, only first 8 bit
  * 

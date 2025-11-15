@@ -52,4 +52,17 @@ int memcmp(const void *s1, const void *s2, size_t n);
 */
 void *memmove(void *dest, const void *src, size_t n);
 
+size_t strlen(const char *str);
+
+uint16_t countWords(char* str);
+
+uint16_t wordLen(char* str, uint16_t idx);
+
+void getWord(char* str, uint16_t idx, char* buf);
+
+int string_to_int(const char *str);
+
+void itoa(int value, char* str, int base);
+
+
 #endif
