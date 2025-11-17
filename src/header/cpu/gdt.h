@@ -16,7 +16,7 @@
 #define GDT_USER_DATA_SEGMENT_SELECTOR 0x20
 #define GDT_TSS_SELECTOR               0x28
 
-extern struct GDTR _gdt_gdtr;
+extern struct GDTR _gdt_gdtr;   
 
 /**
  * Segment Descriptor storing system segment information.

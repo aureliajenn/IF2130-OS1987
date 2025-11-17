@@ -1,90 +1,84 @@
+// src/memory/paging.c
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include "./header/memory/paging.h"
+#include "header/memory/paging.h"
 
-__attribute__((aligned(0x1000))) struct PageDirectory _paging_kernel_page_directory = {
+/* Kernel page directory (aligned 4 KiB) */
+__attribute__((aligned(0x1000)))
+struct PageDirectory _paging_kernel_page_directory = {
     .table = {
+        /* Identity mapping for first 4 MiB (PDE[0]) */
         [0] = {
-            .flag.present_bit       = 1,
-            .flag.read_write        = 1,
-            .flag.page_size         = 1,
-            .lower_address          = 0,
+            .flag.present_bit = 1,
+            .flag.read_write  = 1,
+            .flag.page_size   = 1,
+            .lower_address    = 0, /* maps physical 0..4MiB */
+            .higher_address   = 0
         },
+        /* Higher half mapping placeholder (index 0x300 = 768) */
         [0x300] = {
-            .flag.present_bit       = 1,
-            .flag.read_write        = 1,
-            .flag.page_size         = 1,
-            .lower_address          = 0,
-            // .flag.
-        },
+            .flag.present_bit = 1,
+            .flag.read_write  = 1,
+            .flag.page_size   = 1,
+            .lower_address    = 0, /* will be set by loader or kernel if needed */
+            .higher_address   = 0
+        }
     }
 };
 
+/* Simple frame allocator state */
 static struct PageManagerState page_manager_state = {
     .page_frame_map = {
-        [0]                            = true,
-        [1 ... PAGE_FRAME_MAX_COUNT-1] = false
+        /* Reserve frame 0 (kernel / identity) */
+        [0] = false,  // user code goes here
+        [1] = true,   // do NOT use frame 1
     },
     .free_page_frame_count = PAGE_FRAME_MAX_COUNT - 1
-    
-    // TODO: Initialize page manager state properly
 };
 
+/* Helper: write PDE entry for a 4 MiB page */
 void update_page_directory_entry(struct PageDirectory *page_dir,
-                                void *physical_addr, 
-                                void *virtual_addr, 
-                                struct PageDirectoryEntryFlag flag) {
-    // isinya
-    uint32_t page_index = ((uint32_t) virtual_addr >> 22) & 0x3FF;
-    page_dir->table[page_index].flag          = flag;
-    page_dir->table[page_index].lower_address = ((uint32_t) physical_addr >> 22) & 0x3FF;
+                                 void *physical_addr,
+                                 void *virtual_addr,
+                                 struct PageDirectoryEntryFlag flag)
+{
+    uint32_t phys = (uint32_t) physical_addr;
+    uint32_t page_index = ((uint32_t)virtual_addr >> 22) & 0x3FF; /* bits 31:22 */
+
+    volatile struct PageDirectoryEntry *e = &page_dir->table[page_index];
+
+    /* For 32-bit physical addresses: bits 31:22 -> lower_address (10 bits).
+       bits 39:32 (higher_address) are zero on 32-bit systems (no PAE). */
+    uint32_t lower = (phys >> 22) & 0x3FF;
+    uint32_t higher = 0; /* 32-bit phys has no bits >31 */
+
+    e->flag = flag;
+    e->lower_address = (uint16_t)(lower & 0x3FF);
+    e->higher_address = (uint16_t)(higher & 0xFF);
+
     flush_single_tlb(virtual_addr);
 }
 
-void flush_single_tlb(void *virtual_addr) {
-    asm volatile("invlpg (%0)" : /* <Empty> */ : "b"(virtual_addr): "memory");
+void flush_single_tlb(void *virtual_addr)
+{
+    /* invlpg (m) ; invalidate single page from TLB */
+    asm volatile("invlpg (%0)" : : "b"(virtual_addr) : "memory");
 }
-
-
 
 /* --- Memory Management --- */
-// TODO: Implement
-bool paging_allocate_check(uint32_t amount) {
-    // TODO: Check whether requested amount is available
 
-    // Hitung jumlah frame yang dibutuhkan
+bool paging_allocate_check(uint32_t amount)
+{
+    if (amount == 0) return true;
+
     uint32_t needed_frames = (amount + PAGE_FRAME_SIZE - 1) / PAGE_FRAME_SIZE;
-
-    // Hitung jumlah frame kosong yang tersedia
-    // bisa lebih cepet gini harusnya
-    uint32_t free_frames = page_manager_state.free_page_frame_count;
-    // ini kalo itung satu2
-    // for (uint32_t i = 0; i < PAGE_FRAME_MAX_COUNT; i++) {
-    //     if (!page_manager_state.page_frame_map[i])
-    //         free_frames++;
-    // }
-
-    // Jika frame kosong cukup, return true
-    return (free_frames >= needed_frames);
-
-    // return true;
+    return (page_manager_state.free_page_frame_count >= needed_frames);
 }
 
-
-bool paging_allocate_user_page_frame(struct PageDirectory *page_dir, void *virtual_addr) {
-    /**
-     * TODO: Find free physical frame and map virtual frame into it
-     * - Find free physical frame in page_manager_state.page_frame_map[] using any strategies
-     * - Mark page_manager_state.page_frame_map[]
-     * - Update page directory with user flags:
-     *     > present bit    true
-     *     > write bit      true
-     *     > user bit       true
-     *     > pagesize 4 mb  true
-     */ 
-
-    // Cari frame kosong pertama
+bool paging_allocate_user_page_frame(struct PageDirectory *page_dir, void *virtual_addr)
+{
+    /* find first free frame (skip 0) */
     uint32_t frame_index = PAGE_FRAME_MAX_COUNT;
     for (uint32_t i = 0; i < PAGE_FRAME_MAX_COUNT; i++) {
         if (!page_manager_state.page_frame_map[i]) {
@@ -93,69 +87,53 @@ bool paging_allocate_user_page_frame(struct PageDirectory *page_dir, void *virtu
         }
     }
 
-    // Jika tidak ada frame kosong, gagal
     if (frame_index == PAGE_FRAME_MAX_COUNT)
-        return false;
+        return false; /* no free frame */
 
-    // Tandai frame sebagai digunakan
+    /* mark used */
     page_manager_state.page_frame_map[frame_index] = true;
-
-    // Update jumlah frame bebas
     if (page_manager_state.free_page_frame_count > 0)
         page_manager_state.free_page_frame_count--;
 
-    // Hitung physical address dari index frame
     uint32_t physical_addr = frame_index * PAGE_FRAME_SIZE;
 
-    // Siapkan flag untuk user-accessible page
     struct PageDirectoryEntryFlag flag = {
-        .present_bit     = 1,
-        .read_write      = 1,
+        .present_bit = 1,
+        .read_write = 1,
         .user_supervisor = 1,
-        .write_through   = 0,
-        .cache_disable   = 0,
-        .accessed        = 0,
-        .dirty           = 0,
-        .page_size       = 1
+        .write_through = 0,
+        .cache_disable = 0,
+        .accessed = 0,
+        .dirty = 0,
+        .page_size = 1
     };
 
-    // Update page directory
-    update_page_directory_entry(page_dir, (void*) physical_addr, virtual_addr, flag);
-
+    update_page_directory_entry(page_dir, (void*)physical_addr, virtual_addr, flag);
     return true;
-    
-    // return true;
 }
 
-bool paging_free_user_page_frame(struct PageDirectory *page_dir, void *virtual_addr) {
-    /* 
-     * TODO: Deallocate a physical frame from respective virtual address
-     * - Use the page_dir.table values to check mapped physical frame
-     * - Remove the entry by setting it into 0
-     */
+bool paging_free_user_page_frame(struct PageDirectory *page_dir, void *virtual_addr)
+{
+    uint32_t page_index = ((uint32_t)virtual_addr >> 22) & 0x3FF;
+    volatile struct PageDirectoryEntry *e = &page_dir->table[page_index];
 
-    uint32_t page_index = ((uint32_t) virtual_addr >> 22) & 0x3FF;
+    if (!e->flag.present_bit) {
+        return false; /* not present */
+    }
 
-    // Ambil physical frame index dari lower_address
-    uint32_t frame_index = page_dir->table[page_index].lower_address;
+    /* retrieve frame index from lower_address */
+    uint32_t frame_index = e->lower_address & 0x3FF;
 
-    // Jika frame tidak teralokasi / tidak present, gagal
-    if (!page_dir->table[page_index].flag.present_bit)
-        return false;
-
-    // Hapus entry dari page directory
-    page_dir->table[page_index].flag.present_bit = 0;
-    page_dir->table[page_index].lower_address = 0;
+    /* clear entry */
+    e->flag.present_bit = 0;
+    e->lower_address = 0;
+    e->higher_address = 0;
     flush_single_tlb(virtual_addr);
 
-    // Tandai frame kembali kosong
     if (frame_index < PAGE_FRAME_MAX_COUNT) {
         page_manager_state.page_frame_map[frame_index] = false;
         page_manager_state.free_page_frame_count++;
     }
 
     return true;
-
-    // return true;
 }
-

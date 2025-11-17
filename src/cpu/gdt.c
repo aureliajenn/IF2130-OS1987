@@ -1,7 +1,14 @@
 #include "header/cpu/gdt.h"
 #include "header/cpu/interrupt.h"
+#include "header/stdlib/string.h"
+#include "header/text/kernel_text.h"
 
-// Mendefinisikan GDT dengan 3 entri awal: Null, Kernel Code, Kernel Data
+extern uint32_t _linker_kernel_stack_top;
+
+/* GDT declaration: keep kernel/user code & data as before.
+   TSS descriptor (entry index 5) uses limit = sizeof(TSSEntry)-1,
+   granularity = 0 (byte), D/B (opr_32_bit) = 0 for system segment.
+*/
 struct GlobalDescriptorTable global_descriptor_table = {
     .table = {
         // Null Descriptor
@@ -97,22 +104,23 @@ struct GlobalDescriptorTable global_descriptor_table = {
             .opr_32_bit        = 1,    // D/B bit
             .long_mode         = 0,    // L bit
             .granularity       = 0,    // G bit
-
         },
-        {0}
+
+        {0} /* sentinel */
     }
 };
 
-// Mendefinisikan GDTR untuk menunjuk ke GDT di atas
-
 struct GDTR _gdt_gdtr = {
     .size = sizeof(global_descriptor_table) - 1,
-    .address = &global_descriptor_table};
+    .address = &global_descriptor_table
+};
 
-void gdt_install_tss(void)
-{
-    uint32_t base = (uint32_t)&_interrupt_tss_entry;
+/* Fill base parts of TSS descriptor after TSS exists in memory */
+void gdt_install_tss(void) {
+    uint32_t base = (uint32_t) &_interrupt_tss_entry;
     global_descriptor_table.table[5].base_high = (base & (0xFF << 24)) >> 24;
-    global_descriptor_table.table[5].base_mid = (base & (0xFF << 16)) >> 16;
-    global_descriptor_table.table[5].base_low = base & 0xFFFF;
+    global_descriptor_table.table[5].base_mid  = (base & (0xFF << 16)) >> 16;
+    global_descriptor_table.table[5].base_low  = base & 0xFFFF;
 }
+
+

@@ -4,7 +4,7 @@
 #include "header/stdlib/string.h"
 #include "header/filesystem/ext2.h"
 #include "header/driver/disk.h"
-
+#include "header/text/kernel_text.h"
 // Signature unik untuk file system kita
 const uint8_t fs_signature[BLOCK_SIZE] = {
     'C', 'o', 'u', 'r', 's', 'e', ' ', 'D', 'e', 's', 'i', 'g', 'n', 'e', 'd', ' ',
@@ -16,6 +16,12 @@ const uint8_t fs_signature[BLOCK_SIZE] = {
 
 static struct EXT2Superblock ext2_sb;
 static struct EXT2BlockGroupDescriptorTable ext2_bgdt;
+// Static buffers (in BSS, not on stack)
+static struct BlockBuffer _read_data_block;
+static struct BlockBuffer _read_indirect_block;
+static struct BlockBuffer _read_double_indirect;
+static struct BlockBuffer _read_triple_indirect;
+
 
 /* =================== HELPERS ============================*/
 struct EXT2DirectoryEntry *get_directory_entry(void *ptr, uint32_t offset)
@@ -34,16 +40,10 @@ struct EXT2DirectoryEntry *get_next_directory_entry(struct EXT2DirectoryEntry *e
 	return (struct EXT2DirectoryEntry *)byte_ptr;
 };
 
-uint16_t get_entry_record_len(uint8_t name_len)
-{
-	uint16_t new_length = name_len + 8;
-	if (name_len % 4 != 0)
-	{
-		uint16_t add = name_len - ((name_len / 4)*4);
-		new_length += add;
-	}
-	return new_length;
-};
+uint16_t get_entry_record_len(uint8_t name_len) {
+    uint16_t sz = 8 + name_len;
+    return (sz + 3) & ~3;
+}
 
 uint32_t get_dir_first_child_offset(void *ptr)
 {
@@ -77,28 +77,30 @@ uint32_t inode_to_local(uint32_t inode){
 };
 
 struct EXT2Inode get_inode(uint32_t inode){
-	uint32_t inode_bgd = inode_to_bgd(inode);
-	uint32_t local_inode = inode_to_local(inode);
-	uint32_t i_table_entry = (local_inode-1)/INODES_PER_TABLE;
-	uint32_t i_t_inode_entry = (local_inode-1)%INODES_PER_TABLE;
+    uint32_t inode_bgd = inode_to_bgd(inode);
+    uint32_t local_inode = inode_to_local(inode);
+    uint32_t i_table_entry = (local_inode-1)/INODES_PER_TABLE;
+    uint32_t i_t_inode_entry = (local_inode-1)%INODES_PER_TABLE;
 
-	struct BlockBuffer inode_table;
-	read_blocks(&inode_table,ext2_bgdt.table[inode_bgd].bg_inode_table+i_table_entry,1);
+    struct BlockBuffer inode_table;
+    read_blocks(&inode_table, ext2_bgdt.table[inode_bgd].bg_inode_table + i_table_entry, 1);
 
-	struct EXT2Inode* inode_table_ptr = (struct EXT2Inode*) &inode_table;
-	inode_table_ptr+=i_t_inode_entry;
+    struct EXT2Inode* inode_table_ptr = (struct EXT2Inode*) &inode_table;
+    inode_table_ptr += i_t_inode_entry;
 
-	struct EXT2Inode ret_inode;
-	memcpy(&ret_inode,inode_table_ptr,sizeof(struct EXT2Inode));
-	return ret_inode;
+    struct EXT2Inode ret_inode;
+    memcpy(&ret_inode, inode_table_ptr, sizeof(struct EXT2Inode));
+    
+    return ret_inode;
 }
 
-void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t parent_inode){
+void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t parent_inode) { 
     struct BlockBuffer bb;
     memset(&bb, 0x0, sizeof(bb));
 
     uint8_t* ptr = bb.buf;
     
+    // Create "." entry (self)
     *(uint32_t*)(ptr + 0) = inode;        // inode
     *(uint16_t*)(ptr + 4) = 12;           // rec_len (aligned to 4 bytes)
     *(uint8_t*)(ptr + 6) = 1;             // name_len
@@ -107,6 +109,7 @@ void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t paren
     
     ptr += 12;
     
+    // Create ".." entry (parent)
     *(uint32_t*)(ptr + 0) = parent_inode; // inode  
     *(uint16_t*)(ptr + 4) = BLOCK_SIZE - 12; // rec_len
     *(uint8_t*)(ptr + 6) = 2;             // name_len
@@ -114,6 +117,8 @@ void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t paren
     ptr[8] = '.';                         // name[0]
     ptr[9] = '.';                         // name[1]
 
+
+    
     write_blocks(&bb, node->i_block[0], 1);
 
     ext2_sb.s_free_inodes_count -= 1;
@@ -121,435 +126,110 @@ void init_directory_table(struct EXT2Inode *node, uint32_t inode, uint32_t paren
     ext2_bgdt.table[inode_to_bgd(inode)].bg_used_dirs_count += 1;
     node->i_blocks = 1;
     node->i_size = BLOCK_SIZE;
-	
-};
+    
+}
 
 uint32_t find_entry_inode(struct EXT2DriverRequest* request, bool *is_valid_file){
-	
-	*is_valid_file = true;
-
-	struct BlockBuffer dir_table_entry;
-	struct BlockBuffer b_ptrs_of_indr;
-	struct BlockBuffer indr_ptrs_of_d;
-	struct BlockBuffer double_indr_ptrs_of_t;
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-	memset(&double_indr_ptrs_of_t,0x0,BLOCK_SIZE);
-
-	struct EXT2Inode parent_dir = get_inode(request->parent_inode);
-
-	for(int i = 0; i < 12; i++){
-
-		if(parent_dir.i_block[i] == 0) continue;
-
-		read_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-		uint32_t byte_idx = 0;
-		struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-		while(byte_idx < BLOCK_SIZE){
-
-			if (entry->rec_len == 0) break;
-
-			entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-			int compare = memcmp(request->name,entry->name,request->name_len);
-			if(((request->is_directory && entry->file_type == EXT2_FT_DIR)||
-			(!request->is_directory && entry->file_type == EXT2_FT_REG_FILE))&&
-			(entry->name_len == request->name_len) &&
-			(compare==0)){
-				return entry->inode;
-			}
-			else if(compare==0 && entry->file_type == EXT2_FT_UNKNOWN){
-				*is_valid_file = EXT2_FT_UNKNOWN;
-				return entry->inode;
-			}
-			byte_idx+=entry->rec_len;
-		}
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	if(parent_dir.i_block[12] == 0)return 0;
-	read_blocks(&b_ptrs_of_indr,parent_dir.i_block[12],1);
-
-	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_direct[i] == 0) continue;
-
-		read_blocks(&dir_table_entry,ptrs_direct[i],1);
-		uint32_t byte_idx = 0;
-		struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-		while(byte_idx < BLOCK_SIZE){
-
-			if (entry->rec_len == 0) break;
-
-			entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-			int compare = memcmp(request->name,entry->name,request->name_len);
-			if(((request->is_directory && entry->file_type == EXT2_FT_DIR)||
-			(!request->is_directory && entry->file_type == EXT2_FT_REG_FILE))&&
-			(entry->name_len == request->name_len) &&
-			(compare==0)){
-				return entry->inode;
-			}
-			else if(compare==0 && entry->file_type == EXT2_FT_UNKNOWN){
-				*is_valid_file = EXT2_FT_UNKNOWN;
-				return entry->inode;
-			}
-			byte_idx+=entry->rec_len;
-		}
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-
-	if(parent_dir.i_block[13] == 0)return 0;
-	read_blocks(&indr_ptrs_of_d,parent_dir.i_block[13],1);
-
-	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_indr[i] == 0) continue;
-		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
-
-		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-		
-		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-			if(ptrs_direct[j] == 0) continue;
-
-			read_blocks(&dir_table_entry,ptrs_direct[j],1);
-			uint32_t byte_idx = 0;
-			struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-			while(byte_idx < BLOCK_SIZE){
-
-				if (entry->rec_len == 0) break;
-
-				entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-				int compare = memcmp(request->name,entry->name,request->name_len);
-				if(((request->is_directory && entry->file_type == EXT2_FT_DIR)||
-				(!request->is_directory && entry->file_type == EXT2_FT_REG_FILE))&&
-				(entry->name_len == request->name_len) &&
-				(compare==0)){
-					return entry->inode;
-				}
-				else if(compare==0 && entry->file_type == EXT2_FT_UNKNOWN){
-					*is_valid_file = EXT2_FT_UNKNOWN;
-					return entry->inode;
-				}
-				byte_idx+=entry->rec_len;
-			}
-		}
-
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-
-	if(parent_dir.i_block[14] == 0)return 0;
-	read_blocks(&double_indr_ptrs_of_t,parent_dir.i_block[14],1);
-
-	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
-
-	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
-
-		if(ptrs_double[i]==0){
-            continue;
-        };
-
-		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
-
-		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-		
-		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
-
-			if(ptrs_indr[k] == 0) continue;
-
-			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
-
-			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-			
-			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-				if(ptrs_direct[j] == 0) continue;
-
-				read_blocks(&dir_table_entry,ptrs_direct[j],1);
-				uint32_t byte_idx = 0;
-				struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-				while(byte_idx < BLOCK_SIZE){
-
-					if (entry->rec_len == 0) break;
-
-					entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-					int compare = memcmp(request->name,entry->name,request->name_len);
-					if(((request->is_directory && entry->file_type == EXT2_FT_DIR)||
-					(!request->is_directory && entry->file_type == EXT2_FT_REG_FILE))&&
-					(entry->name_len == request->name_len) &&
-					(compare==0)){	
-						return entry->inode;
-					}
-					else if(compare==0 && entry->file_type == EXT2_FT_UNKNOWN){
-						*is_valid_file = EXT2_FT_UNKNOWN;
-						return entry->inode;
-					}
-					byte_idx+=entry->rec_len;
-				}
-			}
-
-		}
-
-	}
-
-	return 0;
-};
-
-uint8_t write_to_dir_table(uint32_t parent_inode, struct EXT2DirectoryEntry* fileEntry){
-	
-	struct BlockBuffer dir_table_entry;
-	struct BlockBuffer b_ptrs_of_indr;
-	struct BlockBuffer indr_ptrs_of_d;
-	struct BlockBuffer double_indr_ptrs_of_t;
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-	memset(&double_indr_ptrs_of_t,0x0,BLOCK_SIZE);
-
-	struct EXT2Inode parent_dir = get_inode(parent_inode);
-
-	for(int i = 0; i < 12; i++){
-
-		if(parent_dir.i_block[i] == 0) continue;
-
-		read_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-		uint32_t byte_idx = 0;
-		struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-		while(byte_idx < BLOCK_SIZE){
-
-			entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-		
-			uint16_t actual_size = (((8 + entry->name_len) + 3) / 4) * 4;
-			uint16_t space_left = entry->rec_len - actual_size;
-
-			if (entry->rec_len == 0){
-				space_left = BLOCK_SIZE-byte_idx;
-			}
-			else if(entry->inode == 0 && entry->rec_len > 0){
-				space_left = entry->rec_len;
-			};
-
-			if(space_left >= fileEntry->rec_len){
-				entry->rec_len = actual_size;
-				fileEntry->rec_len  = (space_left / 4) * 4;
-				if(fileEntry->rec_len > space_left)fileEntry->rec_len = space_left;
-				unsigned char* new_entry = (dir_table_entry.buf + byte_idx)+entry->rec_len;
-				
-				memcpy(new_entry,fileEntry,8+fileEntry->name_len);
-				write_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-				return 0;
-			}
-
-			byte_idx+=entry->rec_len;
-
-			if(entry->rec_len == 0 && space_left < fileEntry->rec_len){
-				byte_idx+=space_left;
-			}
-		}
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-
-	if(parent_dir.i_block[12]==0)return 1;
-	read_blocks(&b_ptrs_of_indr,parent_dir.i_block[12],1);
-
-	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_direct[i] == 0) continue;
-
-		read_blocks(&dir_table_entry,ptrs_direct[i],1);
-		uint32_t byte_idx = 0;
-		struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-		while(byte_idx < BLOCK_SIZE){
-
-			if (entry->rec_len == 0) break;
-
-			entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-			
-			uint16_t actual_size = (((8 + entry->name_len) + 3) / 4) * 4;
-			uint16_t space_left = entry->rec_len - actual_size;
-
-			if (entry->rec_len == 0){
-				space_left = BLOCK_SIZE-byte_idx;
-			}
-			else if(entry->inode == 0 && entry->rec_len > 0){
-				space_left = entry->rec_len;
-			};
-
-			if(space_left >= fileEntry->rec_len){
-				entry->rec_len = actual_size;
-				fileEntry->rec_len  = (space_left / 4) * 4;
-				if(fileEntry->rec_len > space_left)fileEntry->rec_len = space_left;
-				unsigned char* new_entry = (dir_table_entry.buf + byte_idx)+entry->rec_len;
-				
-				memcpy(new_entry,fileEntry,8+fileEntry->name_len);
-				write_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-				return 0;
-			}
-
-			byte_idx+=entry->rec_len;
-
-			if(entry->rec_len == 0 && space_left < fileEntry->rec_len){
-				byte_idx+=space_left;
-			}
-		}
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-
-	if(parent_dir.i_block[13]==0)return 1;
-	read_blocks(&indr_ptrs_of_d,parent_dir.i_block[13],1);
-
-	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_indr[i] == 0) continue;
-
-		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
-
-		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-		
-		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-			if(ptrs_direct[j] == 0) continue;
-
-			read_blocks(&dir_table_entry,ptrs_direct[j],1);
-			uint32_t byte_idx = 0;
-			struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-			while(byte_idx < BLOCK_SIZE){
-
-				if (entry->rec_len == 0) break;
-
-				entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-				
-				uint16_t actual_size = (((8 + entry->name_len) + 3) / 4) * 4;
-				uint16_t space_left = entry->rec_len - actual_size;
-
-				if (entry->rec_len == 0){
-					space_left = BLOCK_SIZE-byte_idx;
-				}
-				else if(entry->inode == 0 && entry->rec_len > 0){
-					space_left = entry->rec_len;
-				};
-
-				if(space_left >= fileEntry->rec_len){
-					entry->rec_len = actual_size;
-					fileEntry->rec_len  = (space_left / 4) * 4;
-					if(fileEntry->rec_len > space_left)fileEntry->rec_len = space_left;
-					unsigned char* new_entry = (dir_table_entry.buf + byte_idx)+entry->rec_len;
-					
-					memcpy(new_entry,fileEntry,8+fileEntry->name_len);
-					write_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-					return 0;
-				}
-
-				byte_idx+=entry->rec_len;
-
-				if(entry->rec_len == 0 && space_left < fileEntry->rec_len){
-					byte_idx+=space_left;
-				}
-			}
-		}
-
-	}
-
-	memset(&dir_table_entry,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-
-	if(parent_dir.i_block[14]==0)return 1;
-	read_blocks(&double_indr_ptrs_of_t,parent_dir.i_block[14],1);
-
-	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
-
-	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
-
-		if(ptrs_double[i]==0)continue;
-
-		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
-
-		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-		
-		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
-
-			if(ptrs_indr[k] == 0) continue;
-			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
-
-			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-			
-			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-				if(ptrs_direct[j] == 0) continue;
-
-				read_blocks(&dir_table_entry,ptrs_direct[j],1);
-				uint32_t byte_idx = 0;
-				struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*) &dir_table_entry; 
-				while(byte_idx < BLOCK_SIZE){
-
-					if (entry->rec_len == 0) break;
-
-					entry = (struct EXT2DirectoryEntry*) (dir_table_entry.buf + byte_idx);
-
-					uint16_t actual_size = (((8 + entry->name_len) + 3) / 4) * 4;
-					uint16_t space_left = entry->rec_len - actual_size;
-
-					if (entry->rec_len == 0){
-						space_left = BLOCK_SIZE-byte_idx;
-					};
-
-					if(space_left >= fileEntry->rec_len){
-						entry->rec_len = actual_size;
-						fileEntry->rec_len  = (space_left / 4) * 4;
-						if(fileEntry->rec_len > space_left)fileEntry->rec_len = space_left;
-						unsigned char* new_entry = (dir_table_entry.buf + byte_idx)+entry->rec_len;
-						
-						memcpy(new_entry,fileEntry,8+fileEntry->name_len);
-						write_blocks(&dir_table_entry,parent_dir.i_block[i],1);
-						return 0;
-					}
-
-					byte_idx+=entry->rec_len;
-
-					if(entry->rec_len == 0 && space_left < fileEntry->rec_len){
-						byte_idx+=space_left;
-					}
-				}
-			}
-
-		}
-
-	}
-
-	return 1;
-
-};
+    *is_valid_file = true;
+
+    struct BlockBuffer dir_table_entry;
+    struct EXT2Inode parent_dir = get_inode(request->parent_inode);
+
+    for(int i = 0; i < 12; i++){
+        if(parent_dir.i_block[i] == 0) continue;
+
+        read_blocks(&dir_table_entry, parent_dir.i_block[i], 1);
+        uint32_t byte_idx = 0;
+        
+        while(byte_idx < BLOCK_SIZE){
+            struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_table_entry.buf + byte_idx);
+            
+            if (entry->rec_len == 0 || entry->rec_len > BLOCK_SIZE) break;
+            
+            if (entry->inode != 0 && 
+                entry->name_len == request->name_len &&
+                memcmp(request->name, entry->name, request->name_len) == 0) {
+                
+                *is_valid_file = (entry->file_type == EXT2_FT_REG_FILE || 
+                                 entry->file_type == EXT2_FT_DIR);
+                return entry->inode;
+            }
+            
+            byte_idx += entry->rec_len;
+        }
+    }
+
+    *is_valid_file = false;
+    return 0;
+}
+
+uint8_t write_to_dir_table(uint32_t parent_inode, struct EXT2DirectoryEntry* fileEntry) {
+    struct EXT2Inode parent_dir = get_inode(parent_inode);
+    
+    if (parent_dir.i_block[0] == 0) {
+        return 1; // No directory block
+    }
+    
+    struct BlockBuffer dir_block;
+    read_blocks(&dir_block, parent_dir.i_block[0], 1);
+    
+    uint32_t offset = 0;
+    
+    // First pass: look for existing entry with same name and check for space
+    while (offset < BLOCK_SIZE) {
+        struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_block.buf + offset);
+        
+        if (entry->rec_len == 0 || offset + entry->rec_len > BLOCK_SIZE) {
+            break;
+        }
+        
+        // Check if this entry has the same name (update existing)
+        if (entry->inode != 0 && entry->name_len == fileEntry->name_len &&
+            memcmp(entry->name, fileEntry->name, fileEntry->name_len) == 0) {
+            // Update existing entry
+			memcpy(entry, fileEntry, fileEntry->rec_len);
+            write_blocks(&dir_block, parent_dir.i_block[0], 1);
+            return 0;
+        }
+        
+        // Check for unused entry that we can reuse
+        if (entry->inode == 0 && entry->rec_len >= fileEntry->rec_len) {
+            // Found unused entry with enough space
+			memcpy(entry, fileEntry, fileEntry->rec_len);
+            write_blocks(&dir_block, parent_dir.i_block[0], 1);
+            return 0;
+        }
+        
+        // Check if we can split this entry to create space
+        uint16_t actual_size = ((8 + entry->name_len + 3) / 4) * 4; // Actual size needed
+        uint16_t free_space = entry->rec_len - actual_size;
+        
+        if (entry->inode != 0 && free_space >= fileEntry->rec_len) {
+            // Split this entry to create space
+            entry->rec_len = actual_size;
+            
+            struct EXT2DirectoryEntry* new_entry = 
+                (struct EXT2DirectoryEntry*)(dir_block.buf + offset + actual_size);
+            memcpy(new_entry, fileEntry, 8 + fileEntry->name_len);
+            new_entry->rec_len = free_space;
+            
+            write_blocks(&dir_block, parent_dir.i_block[0], 1);
+            return 0;
+        }
+        
+        offset += entry->rec_len;
+    }
+    
+    // Second pass: if we reached here, try to add at the end
+    if (BLOCK_SIZE - offset >= fileEntry->rec_len) {
+        struct EXT2DirectoryEntry* new_entry = (struct EXT2DirectoryEntry*)(dir_block.buf + offset);
+        memcpy(new_entry, fileEntry, 8 + fileEntry->name_len);
+        write_blocks(&dir_block, parent_dir.i_block[0], 1);
+        return 0;
+    }
+    
+    return 1; // No space
+}
 
 uint32_t allocate_block(){
 	for(uint32_t bgd = 0; bgd < GROUPS_COUNT; bgd++){
@@ -729,25 +409,21 @@ int8_t update_node_directory(struct EXT2Inode *node, uint32_t block_idx){
 
 }
 
-struct EXT2DirectoryEntry new_entry(uint32_t inode, uint8_t name_len, uint8_t file_type, char* name){
-	
-	uint16_t rec_len = ((name_len + 8) / 4) * 4;
-
-	struct EXT2DirectoryEntry ret;
-
-	memset(&ret,0x0,rec_len);
-
-	ret.inode = inode;
-	ret.name_len = name_len;
-	ret.file_type = file_type;
-	ret.rec_len = rec_len;
-
-	struct EXT2DirectoryEntry* ret_ptr = (struct EXT2DirectoryEntry*) &ret;
-	memcpy(ret_ptr->name, name, name_len);
-
-
-	return ret;
-
+struct EXT2DirectoryEntry new_entry(uint32_t inode, uint8_t name_len, uint8_t file_type, char* name) {
+    uint16_t rec_len = ((8 + name_len + 3) / 4) * 4;
+    
+    struct EXT2DirectoryEntry ret;
+    memset(&ret, 0, rec_len);
+    
+    ret.inode = inode;
+    ret.name_len = name_len;
+    ret.file_type = file_type;
+    ret.rec_len = rec_len;
+    
+    memcpy(ret.name, name, name_len);
+    
+    
+    return ret;
 };
 
 uint8_t delete_dir_entry(uint32_t parent_inode, uint32_t entry_inode){
@@ -1031,7 +707,6 @@ void create_ext2(void) {
 
     uint32_t root_inode = 2;
     uint32_t root_block = allocate_block();
-    
     struct BlockBuffer inode_bitmap;
     read_blocks(&inode_bitmap, ext2_bgdt.table[0].bg_inode_bitmap, 1);
     inode_bitmap.buf[0] |= 0x06; 
@@ -1047,6 +722,7 @@ void create_ext2(void) {
     init_directory_table(&root_inode_data, root_inode, root_inode);
     
     sync_node(&root_inode_data, root_inode);
+
     
     ext2_sb.s_free_inodes_count -= 2; 
     ext2_bgdt.table[0].bg_free_inodes_count -= 2;
@@ -1066,9 +742,9 @@ void initialize_filesystem_ext2(void) {
     if (is_empty_storage()) {
         create_ext2();
         return;
+    } else {
     }
     struct BlockBuffer blk = {0};
-
     read_blocks(&blk, 2, 1);
     memcpy(&ext2_sb, blk.buf, sizeof ext2_sb);
 
@@ -1079,7 +755,30 @@ void initialize_filesystem_ext2(void) {
 bool is_empty_storage(void) {
     struct BlockBuffer boot = {0};
     read_blocks(&boot, BOOT_SECTOR, 1);
-    return memcmp(boot.buf, fs_signature, BLOCK_SIZE) != 0;
+    
+    // Use a much simpler signature check
+    // Just check if the first few bytes look like valid filesystem data
+    bool looks_like_fs = false;
+    
+    // Check if it has the EXT2 superblock magic at the expected location
+    // Superblock is at block 1 (offset 1024), but let's check boot sector first
+    if (boot.buf[0] != 0 || boot.buf[1] != 0) {
+        // If first bytes aren't zero, it might have data
+        looks_like_fs = true;
+    }
+    
+    // Also check block 2 for EXT2 superblock magic
+    struct BlockBuffer superblock;
+    read_blocks(&superblock, 2, 1);
+    struct EXT2Superblock *sb = (struct EXT2Superblock*)&superblock;
+    
+    if (sb->s_magic == EXT2_SUPER_MAGIC) {
+        looks_like_fs = true;
+    }
+    
+    bool is_empty = !looks_like_fs;
+    
+    return is_empty;
 }
 
 void sync_sb_bgdt(void) {
@@ -1103,173 +802,77 @@ void sync_sb_bgdt(void) {
  * @param request buf point to struct EXT2 Directory
  * @return Error code: 0 success - 1 not a folder - 2 not found - 3 parent folder invalid - -1 unknown
  */
-int8_t read_directory(struct EXT2DriverRequest *request){
+int8_t read_directory(struct EXT2DriverRequest *request) {
     
-	// if inode is not in range
-	if(request->parent_inode <= 0 || request->parent_inode > INODES_PER_GROUP*GROUPS_COUNT){
-		return 3;
-	};
 
-	// check if inode is a directory
-	if(!if_dir_exist(request->parent_inode)){
+
+    // if inode is not in range
+    if(request->parent_inode <= 0 || request->parent_inode > INODES_PER_GROUP*GROUPS_COUNT){
         return 3;
-    };
+    }
 
-	bool is_valid_file = true;
-	uint32_t inode_req = find_entry_inode(request, &is_valid_file);
+    // check if inode is a directory
+    if(!if_dir_exist(request->parent_inode)) {
+        return 3;
+    }
 
-	if(inode_req==0)return 2;
+    struct EXT2Inode parent_metadata = get_inode(request->parent_inode);
+    
+    // Clear the buffer first
+    memset(request->buf, 0, request->buffer_size);
 
-	struct EXT2Inode req_metadata = get_inode(inode_req);
+    uint32_t buffer_size_remain = request->buffer_size;
+    uint8_t* walker_ptr = (uint8_t*) request->buf;
+    uint32_t total_bytes_copied = 0;
 
-	if(req_metadata.i_size > request->buffer_size) return -1;
+    struct BlockBuffer data_block;
 
-	if(req_metadata.i_mode!=EXT2_S_IFDIR || !is_valid_file) return 1;
 
-	uint32_t buffer_size_remain = request->buffer_size;
-	uint8_t* walker_ptr = (uint8_t*) request->buf;
+    // Read direct blocks (0-11)
+    for(int i = 0; i < 12; i++) {
+        if(parent_metadata.i_block[i] == 0) {
+            continue;
+        }
 
-	struct BlockBuffer data_block;
-	struct BlockBuffer b_ptrs_of_indr;
-	struct BlockBuffer indr_ptrs_of_d;
-	struct BlockBuffer double_indr_ptrs_of_t;
 
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-	memset(&double_indr_ptrs_of_t,0x0,BLOCK_SIZE);
+        read_blocks(&data_block, parent_metadata.i_block[i], 1);
+        
+        // Copy the entire block
+        uint32_t bytes_to_copy = (buffer_size_remain < BLOCK_SIZE) ? buffer_size_remain : BLOCK_SIZE;
+        if(bytes_to_copy > 0) {
+			memcpy(walker_ptr, data_block.buf, bytes_to_copy);
+            walker_ptr += bytes_to_copy;
+            buffer_size_remain -= bytes_to_copy;
+            total_bytes_copied += bytes_to_copy;
+            
+            // Debug: Show raw data of first few bytes
+            for (uint32_t j = 0; j < 16 && j < bytes_to_copy; j++) {
+                uint8_t byte = ((uint8_t*)&data_block)[j];
+                if (byte < 16) putchar('0', 0x0E);
+                // Simple hex print
+                if (byte < 10) putchar('0' + byte, 0x0E);
+                else if (byte < 16) putchar('A' + (byte - 10), 0x0E);
+                else putchar('?', 0x0E);
+                putchar(' ', 0x0E);
+            }
+        }
 
-	for(int i = 0; i < 12; i++){
+        if(buffer_size_remain == 0) {
+            break;
+        }
+    }
 
-		if(req_metadata.i_block[i] == 0) continue;
-
-		read_blocks(&data_block,req_metadata.i_block[i],1);
-		
-		if(buffer_size_remain > 0){
-			if(buffer_size_remain / BLOCK_SIZE > 0){
-				memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-				walker_ptr+=BLOCK_SIZE;
-				buffer_size_remain-=BLOCK_SIZE;
-			}
-			else{
-				memcpy(walker_ptr,&data_block,buffer_size_remain);
-				walker_ptr+=buffer_size_remain;
-				buffer_size_remain-=buffer_size_remain;
-			}
-			if(buffer_size_remain == 0) return 0;
-		}
-
-	}	
-
-	memset(&data_block,0x0,BLOCK_SIZE);
-
-	if(req_metadata.i_block[12] == 0)return 0;
-	read_blocks(&b_ptrs_of_indr,req_metadata.i_block[12],1);
-
-	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_direct[i] == 0) continue;
-
-		read_blocks(&data_block,ptrs_direct[i],1);
-
-	}
-
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-
-	if(req_metadata.i_block[13] == 0)return 0;
-	read_blocks(&indr_ptrs_of_d,req_metadata.i_block[13],1);
-
-	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
-
-		if(ptrs_indr[i] == 0) continue;
-
-		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
-
-		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-		
-		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-			if(ptrs_direct[j] == 0) continue;
-
-			read_blocks(&data_block,ptrs_direct[j],1);
-
-			if(buffer_size_remain > 0){
-				if(buffer_size_remain / BLOCK_SIZE > 0){
-					memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-					walker_ptr+=BLOCK_SIZE;
-					buffer_size_remain-=BLOCK_SIZE;
-				}
-				else{
-					memcpy(walker_ptr,&data_block,buffer_size_remain);
-					walker_ptr+=buffer_size_remain;
-					buffer_size_remain-=buffer_size_remain;
-				}
-				if(buffer_size_remain == 0) return 0;
-			}
-			
-		}
-
-	}
-
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-
-	if(req_metadata.i_block[14] == 0)return 0;
-	read_blocks(&double_indr_ptrs_of_t,req_metadata.i_block[14],1);
-
-	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
-
-	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
-
-		if(ptrs_double[i]==0)continue;
-		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
-
-		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-		
-		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
-
-			if(ptrs_indr[k] == 0) continue;
-			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
-
-			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-			
-			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-				if(ptrs_direct[j] == 0) continue;
-
-				read_blocks(&data_block,ptrs_direct[j],1);
-
-				if(buffer_size_remain / BLOCK_SIZE > 0){
-					memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-					walker_ptr+=BLOCK_SIZE;
-					buffer_size_remain-=BLOCK_SIZE;
-				}
-				else{
-					memcpy(walker_ptr,&data_block,buffer_size_remain);
-					walker_ptr+=buffer_size_remain;
-					buffer_size_remain-=buffer_size_remain;
-				}
-				if(buffer_size_remain == 0) return 0;
-				
-			}
-
-		}
-
-	}
-	return 0;
-};
+    // Print total_bytes_copied
+    if (total_bytes_copied < 10) {
+        putchar('0' + total_bytes_copied, 0x0A);
+    } else {
+        putchar('0' + (total_bytes_copied / 10), 0x0A);
+        putchar('0' + (total_bytes_copied % 10), 0x0A);
+    }
+    puts("\n", 1, 0x0A);
+    
+    return 0;
+}
 
 /**
  * @brief EXT2 read, read a file from file system
@@ -1278,185 +881,168 @@ int8_t read_directory(struct EXT2DriverRequest *request){
  */
 int8_t read(struct EXT2DriverRequest *request){
     
-	// if inode is not in range
-	if(request->parent_inode <= 0 || request->parent_inode > INODES_PER_GROUP*GROUPS_COUNT){
-		return 4;
-	};
+    // if inode is not in range
+    if(request->parent_inode <= 0 || request->parent_inode > INODES_PER_GROUP*GROUPS_COUNT){
+        return 4;
+    };
 
-	// check if inode is a directory
-	if(!if_dir_exist(request->parent_inode))return 4;
+    // check if inode is a directory
+    if(!if_dir_exist(request->parent_inode))return 4;
 
-	bool is_valid_file = true;
-	uint32_t inode_req = find_entry_inode(request, &is_valid_file);
+    bool is_valid_file = true;
+    uint32_t inode_req = find_entry_inode(request, &is_valid_file);
 
-	if(inode_req==0)return 3;
+    if(inode_req==0)return 3;
 
-	struct EXT2Inode req_metadata = get_inode(inode_req);
+    struct EXT2Inode req_metadata = get_inode(inode_req);
 
-	if(req_metadata.i_size > request->buffer_size) return 2;
+    if(req_metadata.i_size > request->buffer_size) return 2;
 
-	if((req_metadata.i_mode!=EXT2_S_IFDIR && req_metadata.i_mode!=EXT2_S_IFREG) || !is_valid_file) return 1;
+    if((req_metadata.i_mode!=EXT2_S_IFDIR && req_metadata.i_mode!=EXT2_S_IFREG) || !is_valid_file) return 1;
 
-	uint32_t buffer_size_remain = req_metadata.i_size;
-	uint8_t* walker_ptr = (uint8_t*) request->buf;
+    uint32_t buffer_size_remain = req_metadata.i_size;
+    uint8_t* walker_ptr = (uint8_t*) request->buf;
 
-	struct BlockBuffer data_block;
-	struct BlockBuffer b_ptrs_of_indr;
-	struct BlockBuffer indr_ptrs_of_d;
-	struct BlockBuffer double_indr_ptrs_of_t;
+    // Use static buffers instead of stack
+    memset(&_read_data_block, 0x0, BLOCK_SIZE);
+    memset(&_read_indirect_block, 0x0, BLOCK_SIZE);
+    memset(&_read_double_indirect, 0x0, BLOCK_SIZE);
+    memset(&_read_triple_indirect, 0x0, BLOCK_SIZE);
 
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
-	memset(&double_indr_ptrs_of_t,0x0,BLOCK_SIZE);
+    // Direct blocks (0-11)
+    for(int i = 0; i < 12; i++){
+        if(req_metadata.i_block[i] == 0) continue;
 
-	for(int i = 0; i < 12; i++){
+        read_blocks(&_read_data_block, req_metadata.i_block[i], 1);
+        
+        if(buffer_size_remain > 0){
+            if(buffer_size_remain / BLOCK_SIZE > 0){
+                memcpy(walker_ptr, &_read_data_block, BLOCK_SIZE);
+                walker_ptr += BLOCK_SIZE;
+                buffer_size_remain -= BLOCK_SIZE;
+            }
+            else{
+                memcpy(walker_ptr, &_read_data_block, buffer_size_remain);
+                walker_ptr += buffer_size_remain;
+                buffer_size_remain = 0;
+            }
+            if(buffer_size_remain == 0) return 0;
+        }
+    }
 
-		if(req_metadata.i_block[i] == 0) continue;
+    // Single indirect block (12)
+    memset(&_read_data_block, 0x0, BLOCK_SIZE);
 
-		read_blocks(&data_block,req_metadata.i_block[i],1);
-		
-		if(buffer_size_remain > 0){
-			if(buffer_size_remain / BLOCK_SIZE > 0){
-				memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-				walker_ptr+=BLOCK_SIZE;
-				buffer_size_remain-=BLOCK_SIZE;
-			}
-			else{
-				memcpy(walker_ptr,&data_block,buffer_size_remain);
-				walker_ptr+=buffer_size_remain;
-				buffer_size_remain-=buffer_size_remain;
-			}
-			if(buffer_size_remain == 0) return 0;
-		}
+    if(req_metadata.i_block[12] == 0) return 0;
+    
+    read_blocks(&_read_indirect_block, req_metadata.i_block[12], 1);
 
-	}	
+    uint32_t *ptrs_direct = (uint32_t *)_read_indirect_block.buf;
+    
+    for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
+        if(ptrs_direct[i] == 0) continue;
 
-	memset(&data_block,0x0,BLOCK_SIZE);
+        read_blocks(&_read_data_block, ptrs_direct[i], 1);
 
-	if(req_metadata.i_block[12] == 0)return 0;
-	read_blocks(&b_ptrs_of_indr,req_metadata.i_block[12],1);
+        if(buffer_size_remain > 0){
+            if(buffer_size_remain / BLOCK_SIZE > 0){
+                memcpy(walker_ptr, &_read_data_block, BLOCK_SIZE);
+                walker_ptr += BLOCK_SIZE;
+                buffer_size_remain -= BLOCK_SIZE;
+            }
+            else{
+                memcpy(walker_ptr, &_read_data_block, buffer_size_remain);
+                walker_ptr += buffer_size_remain;
+                buffer_size_remain = 0;
+            }
+            if(buffer_size_remain == 0) return 0;
+        }
+    }
 
-	uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
+    // Double indirect block (13)
+    memset(&_read_data_block, 0x0, BLOCK_SIZE);
+    memset(&_read_indirect_block, 0x0, BLOCK_SIZE);
 
-		if(ptrs_direct[i] == 0) continue;
+    if(req_metadata.i_block[13] == 0) return 0;
+    
+    read_blocks(&_read_double_indirect, req_metadata.i_block[13], 1);
 
-		read_blocks(&data_block,ptrs_direct[i],1);
+    uint32_t *ptrs_indr = (uint32_t *)_read_double_indirect.buf;
+    
+    for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
+        if(ptrs_indr[i] == 0) continue;
 
-		if(buffer_size_remain > 0){
-			if(buffer_size_remain / BLOCK_SIZE > 0){
-				memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-				walker_ptr+=BLOCK_SIZE;
-				buffer_size_remain-=BLOCK_SIZE;
-			}
-			else{
-				memcpy(walker_ptr,&data_block,buffer_size_remain);
-				walker_ptr+=buffer_size_remain;
-				buffer_size_remain-=buffer_size_remain;
-			}
-			if(buffer_size_remain == 0) return 0;
-		}
+        read_blocks(&_read_indirect_block, ptrs_indr[i], 1);
 
-	}
+        uint32_t *ptrs_direct2 = (uint32_t *)_read_indirect_block.buf;
+        
+        for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
+            if(ptrs_direct2[j] == 0) continue;
 
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
+            read_blocks(&_read_data_block, ptrs_direct2[j], 1);
 
-	if(req_metadata.i_block[13] == 0)return 0;
-	read_blocks(&indr_ptrs_of_d,req_metadata.i_block[13],1);
+            if(buffer_size_remain > 0){
+                if(buffer_size_remain / BLOCK_SIZE > 0){
+                    memcpy(walker_ptr, &_read_data_block, BLOCK_SIZE);
+                    walker_ptr += BLOCK_SIZE;
+                    buffer_size_remain -= BLOCK_SIZE;
+                }
+                else{
+                    memcpy(walker_ptr, &_read_data_block, buffer_size_remain);
+                    walker_ptr += buffer_size_remain;
+                    buffer_size_remain = 0;
+                }
+                if(buffer_size_remain == 0) return 0;
+            }
+        }
+    }
 
-	uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-	
-	for(uint32_t i = 0; i < BLOCK_SIZE / sizeof(uint32_t); i++){
+    // Triple indirect block (14)
+    memset(&_read_data_block, 0x0, BLOCK_SIZE);
+    memset(&_read_indirect_block, 0x0, BLOCK_SIZE);
+    memset(&_read_double_indirect, 0x0, BLOCK_SIZE);
 
-		if(ptrs_indr[i] == 0) continue;
+    if(req_metadata.i_block[14] == 0) return 0;
+    
+    read_blocks(&_read_triple_indirect, req_metadata.i_block[14], 1);
 
-		read_blocks(&b_ptrs_of_indr,ptrs_indr[i],1);
+    uint32_t *ptrs_double = (uint32_t *)_read_triple_indirect.buf;
 
-		uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-		
-		for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
+    for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
+        if(ptrs_double[i] == 0) continue;
 
-			if(ptrs_direct[j] == 0) continue;
+        read_blocks(&_read_double_indirect, ptrs_double[i], 1);
 
-			read_blocks(&data_block,ptrs_direct[j],1);
+        uint32_t *ptrs_indr2 = (uint32_t *)_read_double_indirect.buf;
+        
+        for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
+            if(ptrs_indr2[k] == 0) continue;
 
-			if(buffer_size_remain > 0){
-				if(buffer_size_remain / BLOCK_SIZE > 0){
-					memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-					walker_ptr+=BLOCK_SIZE;
-					buffer_size_remain-=BLOCK_SIZE;
-				}
-				else{
-					memcpy(walker_ptr,&data_block,buffer_size_remain);
-					walker_ptr+=buffer_size_remain;
-					buffer_size_remain-=buffer_size_remain;
-				}
-				if(buffer_size_remain == 0) return 0;
-			}
-			
-		}
+            read_blocks(&_read_indirect_block, ptrs_indr2[k], 1);
 
-	}
+            uint32_t *ptrs_direct3 = (uint32_t *)_read_indirect_block.buf;
+            
+            for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
+                if(ptrs_direct3[j] == 0) continue;
 
-	memset(&data_block,0x0,BLOCK_SIZE);
-	memset(&b_ptrs_of_indr,0x0,BLOCK_SIZE);
-	memset(&indr_ptrs_of_d,0x0,BLOCK_SIZE);
+                read_blocks(&_read_data_block, ptrs_direct3[j], 1);
 
-	if(req_metadata.i_block[14] == 0)return 0;
-	read_blocks(&double_indr_ptrs_of_t,req_metadata.i_block[14],1);
+                if(buffer_size_remain / BLOCK_SIZE > 0){
+                    memcpy(walker_ptr, &_read_data_block, BLOCK_SIZE);
+                    walker_ptr += BLOCK_SIZE;
+                    buffer_size_remain -= BLOCK_SIZE;
+                }
+                else{
+                    memcpy(walker_ptr, &_read_data_block, buffer_size_remain);
+                    walker_ptr += buffer_size_remain;
+                    buffer_size_remain = 0;
+                }
+                if(buffer_size_remain == 0) return 0;
+            }
+        }
+    }
 
-	uint32_t ptrs_double[BLOCK_SIZE/sizeof(uint32_t)];
-	memcpy(ptrs_double,&double_indr_ptrs_of_t,sizeof(ptrs_double));
-
-	for(uint32_t i = 0; i < BLOCK_SIZE/sizeof(uint32_t); i++){
-
-		if(ptrs_double[i]==0)continue;
-
-		read_blocks(&indr_ptrs_of_d,ptrs_double[i],1);
-
-		uint32_t ptrs_indr[BLOCK_SIZE/sizeof(uint32_t)];
-		memcpy(ptrs_indr,&indr_ptrs_of_d,sizeof(ptrs_indr));
-		
-		for(uint32_t k = 0; k < BLOCK_SIZE / sizeof(uint32_t); k++){
-
-			if(ptrs_indr[k] == 0) continue;
-
-			read_blocks(&b_ptrs_of_indr,ptrs_indr[k],1);
-
-			uint32_t ptrs_direct[BLOCK_SIZE/sizeof(uint32_t)];
-			memcpy(ptrs_direct, &b_ptrs_of_indr,sizeof(ptrs_direct));
-			
-			for(uint32_t j = 0; j < BLOCK_SIZE / sizeof(uint32_t); j++){
-
-				if(ptrs_direct[j] == 0) continue;
-
-				read_blocks(&data_block,ptrs_direct[j],1);
-
-				if(buffer_size_remain / BLOCK_SIZE > 0){
-					memcpy(walker_ptr,&data_block,BLOCK_SIZE);
-					walker_ptr+=BLOCK_SIZE;
-					buffer_size_remain-=BLOCK_SIZE;
-				}
-				else{
-					memcpy(walker_ptr,&data_block,buffer_size_remain);
-					walker_ptr+=buffer_size_remain;
-					buffer_size_remain-=buffer_size_remain;
-				}
-				if(buffer_size_remain == 0) return 0;
-				
-			}
-
-		}
-
-	}
-
-	return 0;
+    return 0;
 };
 
 int8_t write(struct EXT2DriverRequest *request){
@@ -1627,29 +1213,33 @@ void write_to_bitmap(struct BlockBuffer *bitmap, uint32_t local_block){
 };
 
 uint32_t allocate_node(void){
-	struct BlockBuffer bb;
-	memset(&bb,0x0,sizeof(bb));
-	for(uint32_t i = 0; i < GROUPS_COUNT; i++){
-		// read inode bitmap to find unoccupied inode
-		uint32_t inode_block_id = ext2_bgdt.table[i].bg_inode_bitmap;
-		read_blocks(&bb,inode_block_id,1);
+    // Start from inode 3 (1=reserved, 2=root)
+    static uint32_t next_inode = 3;
+    
+    struct BlockBuffer bb;
+    for(uint32_t i = 0; i < GROUPS_COUNT; i++){
+        uint32_t inode_block_id = ext2_bgdt.table[i].bg_inode_bitmap;
+        read_blocks(&bb,inode_block_id,1);
 
-		for(uint32_t j = 0; j < INODES_PER_GROUP/8; j++){
-			uint8_t inode_byte = bb.buf[j];
-			for(int k = 0; k < 8; k++){
-				if(((inode_byte >> k) & 0x1) ==0){
-					inode_byte |= (0x1 << k);
-					bb.buf[j] = inode_byte;
-					write_blocks(&bb,ext2_bgdt.table[i].bg_inode_bitmap,1);
-					ext2_bgdt.table[i].bg_free_inodes_count--;
-					ext2_sb.s_free_inodes_count-=1;
-					return((INODES_PER_GROUP*i) + (8*j) + k + 1);
-				}
-			}
-		}
-		
-	}
-	return 0;
+        for(uint32_t j = 0; j < INODES_PER_GROUP/8; j++){
+            uint8_t inode_byte = bb.buf[j];
+            for(int k = 0; k < 8; k++){
+                uint32_t potential_inode = (INODES_PER_GROUP*i) + (8*j) + k + 1;
+                
+                // Only allocate starting from inode 3
+                if (potential_inode >= next_inode && ((inode_byte >> k) & 0x1) ==0){
+                    inode_byte |= (0x1 << k);
+                    bb.buf[j] = inode_byte;
+                    write_blocks(&bb,ext2_bgdt.table[i].bg_inode_bitmap,1);
+                    ext2_bgdt.table[i].bg_free_inodes_count--;
+                    ext2_sb.s_free_inodes_count-=1;
+                    next_inode = potential_inode + 1;
+                    return potential_inode;
+                }
+            }
+        }
+    }
+    return 0;
 };
 
 void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_bgd){

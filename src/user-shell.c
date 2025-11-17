@@ -25,16 +25,16 @@ void sys_read(struct EXT2DriverRequest *request, int32_t *retcode) {
     syscall(0, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
-void sys_write(struct EXT2DriverRequest *request, int32_t *retcode) {
+void sys_read_dir(struct EXT2DriverRequest *request, int32_t *retcode) {
     syscall(1, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
-void sys_delete(struct EXT2DriverRequest *request, int32_t *retcode) {
-    syscall(2, (uint32_t)request, (uint32_t)retcode, 0);
+void sys_write(struct EXT2DriverRequest *request, int32_t *retcode) {
+    syscall(2, (uint32_t)request, (uint32_t)retcode, 0);  // BENAR!
 }
 
-void sys_read_dir(struct EXT2DriverRequest *request, int32_t *retcode) {
-    syscall(3, (uint32_t)request, (uint32_t)retcode, 0);
+void sys_delete(struct EXT2DriverRequest *request, int32_t *retcode) {
+    syscall(3, (uint32_t)request, (uint32_t)retcode, 0);  // BENAR!
 }
 
 void sys_get_keyboard(char *buf) {
@@ -42,7 +42,7 @@ void sys_get_keyboard(char *buf) {
 }
 
 void sys_putchar(char c, uint32_t color) {
-    syscall(5, (uint32_t)&c, color, 0);
+    syscall(5, (uint32_t)c, color, 0);
 }
 
 void sys_puts(char *str, uint32_t len, uint32_t color) {
@@ -51,6 +51,14 @@ void sys_puts(char *str, uint32_t len, uint32_t color) {
 
 void sys_activate_keyboard() {
     syscall(7, 0, 0, 0);
+}
+
+void sys_move_cursor(uint32_t row, uint32_t col) {
+    syscall(8, row, col, 0);
+}
+
+void sys_clear_screen() {
+    syscall(9, 0, 0, 0);
 }
 
 // String utility functions
@@ -170,10 +178,8 @@ void print_prompt() {
 void read_line(char *buffer, int max_len) {
     int pos = 0;
     char c;
-    
     while (1) {
         sys_get_keyboard(&c);
-        
         if (c == '\n') {
             buffer[pos] = '\0';
             sys_putchar('\n', 0x0F);
@@ -258,14 +264,12 @@ void cmd_cd(struct Command *cmd) {
     
     char *target = cmd->args[1];
     
-    // Handle ".." (parent directory)
+    // Handle ".."
     if (strcmp(target, "..") == 0) {
         if (cwd_inode == 2) {
-            // Already at root
             return;
         }
         
-        // Find parent directory
         struct BlockBuffer bl[BLOCK_COUNT];
         struct EXT2DriverRequest request = {
             .buf = bl,
@@ -277,10 +281,18 @@ void cmd_cd(struct Command *cmd) {
         sys_read_dir(&request, &retcode);
         
         if (retcode == 0) {
-            // Find ".." entry
-            for (uint32_t i = 0; i < BLOCK_COUNT * BLOCK_SIZE / sizeof(struct EXT2DirectoryEntry); i++) {
-                struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)((char *)bl + i * sizeof(struct EXT2DirectoryEntry));
-                if (entry->inode != 0 && strcmp(entry->name, "..") == 0) {
+            // JANGAN PRINT BUFFER DI SINI!
+            // Cari entry ".." menggunakan offset iteration
+            uint8_t *buf_ptr = (uint8_t *)bl;
+            uint32_t offset = 0;
+            
+            while (offset < BLOCK_SIZE * BLOCK_COUNT) {
+                struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)(buf_ptr + offset);
+                
+                if (entry->rec_len == 0) break;
+                
+                if (entry->inode != 0 && entry->name_len == 2 && 
+                    entry->name[0] == '.' && entry->name[1] == '.') {
                     cwd_inode = entry->inode;
                     
                     // Update path
@@ -298,6 +310,8 @@ void cmd_cd(struct Command *cmd) {
                     }
                     break;
                 }
+                
+                offset += entry->rec_len;
             }
         }
         return;
@@ -307,9 +321,8 @@ void cmd_cd(struct Command *cmd) {
     if (target[0] == '/') {
         cwd_inode = 2;
         strcpy(cwd_path, "/");
-        target++; // Skip the leading '/'
-        
-        if (*target == '\0') return; // Just "/"
+        target++;
+        if (*target == '\0') return;
     }
     
     // Navigate to target directory
@@ -328,38 +341,60 @@ void cmd_cd(struct Command *cmd) {
         return;
     }
     
-    // Find target directory
+    // Find target using offset iteration
+    uint8_t *buf_ptr = (uint8_t *)bl;
+    uint32_t offset = 0;
     bool found = false;
-    for (uint32_t i = 0; i < BLOCK_COUNT * BLOCK_SIZE / sizeof(struct EXT2DirectoryEntry); i++) {
-        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)((char *)bl + i * sizeof(struct EXT2DirectoryEntry));
-        if (entry->inode != 0 && strcmp(entry->name, target) == 0) {
-            if (entry->file_type == EXT2_FT_DIR) {
-                cwd_inode = entry->inode;
-                
-                // Update path
-                if (strcmp(cwd_path, "/") != 0) {
-                    strcat(cwd_path, target);
-                    strcat(cwd_path, "/");
-                } else {
-                    strcpy(cwd_path, "/");
-                    strcat(cwd_path, target);
-                    strcat(cwd_path, "/");
-                }
-                
-                found = true;
+    
+    while (offset < BLOCK_SIZE * BLOCK_COUNT) {
+        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)(buf_ptr + offset);
+        
+        if (entry->rec_len == 0) break;
+        
+        if (entry->inode != 0) {
+            // Compare name
+            bool name_match = true;
+            if (entry->name_len != strlen(target)) {
+                name_match = false;
             } else {
-                buffer_puts("cd: not a directory\n");
-                return;
+                for (uint8_t i = 0; i < entry->name_len; i++) {
+                    if (entry->name[i] != target[i]) {
+                        name_match = false;
+                        break;
+                    }
+                }
             }
-            break;
+            
+            if (name_match) {
+                if (entry->file_type == EXT2_FT_DIR) {
+                    cwd_inode = entry->inode;
+                    
+                    // Update path
+                    if (strcmp(cwd_path, "/") != 0) {
+                        strcat(cwd_path, target);
+                        strcat(cwd_path, "/");
+                    } else {
+                        strcpy(cwd_path, "/");
+                        strcat(cwd_path, target);
+                        strcat(cwd_path, "/");
+                    }
+                    
+                    found = true;
+                } else {
+                    buffer_puts("cd: not a directory\n");
+                    return;
+                }
+                break;
+            }
         }
+        
+        offset += entry->rec_len;
     }
     
     if (!found) {
         buffer_puts("cd: no such directory\n");
     }
 }
-
 // Built-in command: ls
 void cmd_ls(struct Command *cmd) {
     (void)cmd;
@@ -373,23 +408,55 @@ void cmd_ls(struct Command *cmd) {
     int32_t retcode;
     sys_read_dir(&request, &retcode);
     
+    buffer_puts("DEBUG: retcode = ");
+    buffer_putchar('0' + retcode);
+    buffer_puts("\n");
+    
     if (retcode != 0) {
         buffer_puts("ls: cannot read directory\n");
         return;
     }
     
-    for (uint32_t i = 0; i < BLOCK_COUNT * BLOCK_SIZE / sizeof(struct EXT2DirectoryEntry); i++) {
-        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)((char *)bl + i * sizeof(struct EXT2DirectoryEntry));
-        if (entry->inode != 0 && strcmp(entry->name, ".") != 0 && strcmp(entry->name, "..") != 0) {
-            buffer_puts(entry->name);
-            if (entry->file_type == EXT2_FT_DIR) {
-                buffer_putchar('/');
-            }
-            buffer_putchar('\n');
+    // Print first 32 bytes as hex untuk debug
+    buffer_puts("DEBUG: First 32 bytes:\n");
+    uint8_t *buf_ptr = (uint8_t *)bl;
+    for (int i = 0; i < 32; i++) {
+        uint8_t b = buf_ptr[i];
+        uint8_t high = (b >> 4) & 0xF;
+        uint8_t low = b & 0xF;
+        buffer_putchar(high < 10 ? '0' + high : 'A' + high - 10);
+        buffer_putchar(low < 10 ? '0' + low : 'A' + low - 10);
+        buffer_putchar(' ');
+    }
+    buffer_puts("\n");
+    
+    // Try offset iteration
+    uint32_t offset = 0;
+    int entry_count = 0;
+    
+    while (offset < BLOCK_SIZE * BLOCK_COUNT && entry_count < 10) {
+        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)(buf_ptr + offset);
+        
+        buffer_puts("Entry ");
+        buffer_putchar('0' + entry_count);
+        buffer_puts(": inode=");
+        buffer_putchar('0' + ((entry->inode >> 4) & 0xF));
+        buffer_putchar('0' + (entry->inode & 0xF));
+        buffer_puts(" rec_len=");
+        buffer_putchar('0' + entry->rec_len);
+        buffer_puts(" name_len=");
+        buffer_putchar('0' + entry->name_len);
+        buffer_puts("\n");
+        
+        if (entry->rec_len == 0 || entry->rec_len > 512) {
+            buffer_puts("Invalid rec_len, stopping\n");
+            break;
         }
+        
+        offset += entry->rec_len;
+        entry_count++;
     }
 }
-
 // Built-in command: mkdir
 void cmd_mkdir(struct Command *cmd) {
     if (cmd->argc < 2) {
@@ -398,22 +465,24 @@ void cmd_mkdir(struct Command *cmd) {
     }
     
     struct BlockBuffer bl[BLOCK_COUNT];
+    memset(bl, 0, sizeof(bl));  // Zero buffer
+    
     struct EXT2DriverRequest request = {
         .buf = bl,
         .name = cmd->args[1],
         .parent_inode = cwd_inode,
-        .buffer_size = 0,
+        .buffer_size = 0,  // Directory = buffer_size 0
         .name_len = strlen(cmd->args[1]),
     };
-    
-    // Set as directory
-    memset(bl, 0, sizeof(bl));
     
     int32_t retcode;
     sys_write(&request, &retcode);
     
-    if (retcode != 0) {
-        buffer_puts("mkdir: cannot create directory\n");
+    // DEBUG: Print retcode
+  if (retcode != 0) {
+        buffer_puts("mkdir: cannot create directory (error ");
+        buffer_putchar('0' + retcode);
+        buffer_puts(")\n");
     }
 }
 
@@ -440,18 +509,40 @@ void cmd_cat(struct Command *cmd) {
         return;
     }
     
+    // Find file using offset iteration
+    uint8_t *buf_ptr = (uint8_t *)dir_bl;
+    uint32_t offset = 0;
     uint32_t file_inode = 0;
-    for (uint32_t i = 0; i < BLOCK_COUNT * BLOCK_SIZE / sizeof(struct EXT2DirectoryEntry); i++) {
-        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)((char *)dir_bl + i * sizeof(struct EXT2DirectoryEntry));
-        if (entry->inode != 0 && strcmp(entry->name, cmd->args[1]) == 0) {
-            if (entry->file_type == EXT2_FT_REG_FILE) {
-                file_inode = entry->inode;
-                break;
-            } else {
-                buffer_puts("cat: is a directory\n");
-                return;
+    
+    while (offset < BLOCK_SIZE * BLOCK_COUNT) {
+        struct EXT2DirectoryEntry *entry = (struct EXT2DirectoryEntry *)(buf_ptr + offset);
+        
+        if (entry->rec_len == 0 || entry->rec_len > BLOCK_SIZE) break;
+        
+        if (entry->inode != 0) {
+            // Compare name
+            bool name_match = (entry->name_len == strlen(cmd->args[1]));
+            if (name_match) {
+                for (uint8_t i = 0; i < entry->name_len; i++) {
+                    if (entry->name[i] != cmd->args[1][i]) {
+                        name_match = false;
+                        break;
+                    }
+                }
+            }
+            
+            if (name_match) {
+                if (entry->file_type == EXT2_FT_REG_FILE) {
+                    file_inode = entry->inode;
+                    break;
+                } else {
+                    buffer_puts("cat: is a directory\n");
+                    return;
+                }
             }
         }
+        
+        offset += entry->rec_len;
     }
     
     if (file_inode == 0) {
@@ -474,7 +565,7 @@ void cmd_cat(struct Command *cmd) {
         return;
     }
     
-    // Output file content (LF newline)
+    // Output file content
     for (uint32_t i = 0; i < BLOCK_SIZE * BLOCK_COUNT; i++) {
         char c = ((char *)file_bl)[i];
         if (c == '\0') break;
@@ -805,6 +896,10 @@ void cmd_grep(struct Command *cmd, const char *input) {
     }
 }
 
+void cmd_clear(struct Command *cmd) {
+    (void)cmd;
+    sys_clear_screen();  // Panggil syscall clear
+}
 // Execute a single command
 void execute_command(struct Command *cmd, const char *input) {
     if (cmd->argc == 0) return;
@@ -831,9 +926,7 @@ void execute_command(struct Command *cmd, const char *input) {
         cmd_grep(cmd, input);
     } else if (strcmp(name, "clear") == 0) {
         // Clear screen (optional feature)
-        for (int i = 0; i < 25; i++) {
-            buffer_putchar('\n');
-        }
+        cmd_clear(cmd);
     } else if (strcmp(name, "help") == 0) {
         buffer_puts("Available commands:\n");
         buffer_puts("  cd <dir>       - Change directory\n");
@@ -894,6 +987,9 @@ int main(void) {
     // Activate keyboard
     sys_activate_keyboard();
     
+    // Clear screen saat masuk user mode
+    sys_clear_screen();
+    
     // Show splash screen
     show_splash();
     
@@ -905,11 +1001,12 @@ int main(void) {
         // Clear buffers
         memset(input_buffer, 0, MAX_INPUT_LENGTH);
         buffer_clear();
+        sys_puts("OS1987@OS-IF2230", 17, 0x0A);
         
         // Print prompt with current working directory
         print_prompt();
         
-        // Read input line
+        // Read input line ← INI SUDAH BENAR
         read_line(input_buffer, MAX_INPUT_LENGTH);
         
         // Skip empty input

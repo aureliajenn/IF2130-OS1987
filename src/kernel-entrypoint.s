@@ -3,7 +3,6 @@ global load_gdt                      ; load GDT table
 global set_tss_register              ; set tss register to GDT entry
 extern kernel_setup                  ; kernel C entrypoint
 extern _paging_kernel_page_directory ; kernel page directory
-global kernel_execute_user_program   ; execute initial user program from kernel
 
 KERNEL_VIRTUAL_BASE equ 0xC0000000    ; kernel virtual memory
 KERNEL_STACK_SIZE   equ 2097152       ; size of stack in bytes
@@ -26,32 +25,58 @@ align 4             ; the code must be 4 byte aligned
 
 
 ; start of the text (code) section
-section .setup.text 
+section .setup.text
 loader equ (loader_entrypoint - KERNEL_VIRTUAL_BASE)
 loader_entrypoint:         ; the loader label (defined as entry point in linker script)
-    ; Set CR3 (CPU page register)
-    mov eax, _paging_kernel_page_directory - KERNEL_VIRTUAL_BASE
+
+    ; --------------------------
+    ; Compute physical address of page directory
+    ; --------------------------
+    ; _paging_kernel_page_directory is linked as virtual address (higher-half).
+    ; To access the physical storage before paging enabled we subtract KERNEL_VIRTUAL_BASE.
+    mov ebx, _paging_kernel_page_directory - KERNEL_VIRTUAL_BASE
+
+    ; --------------------------
+    ; Set PDE[0] = identity mapping (virtual 0x0 -> phys 0x0)
+    ; PDE entry for 4MB page: present=1, rw=1, page_size=1 => 0b10000011 = 0x83
+    ; store full 32-bit PDE: (addr >> 22 << 22) | flags. For addr=0, just flags.
+    ; --------------------------
+    mov dword [ebx + 0*4], 0x00000083
+
+    ; --------------------------
+    ; Set PDE[768] = higher-half mapping (virtual 0xC0000000 -> phys 0x0)
+    ; PDE index 768 -> offset = 768*4 = 0xC00
+    ; Use same flags (present, rw, 4MB).
+    ; --------------------------
+    mov dword [ebx + 768*4], 0x00000083
+
+    ; --------------------------
+    ; Load CR3 with physical address of page directory (EBX)
+    ; --------------------------
+    mov eax, ebx
     mov cr3, eax
 
-    ; Use 4 MB paging
+    ; Use 4 MB paging (PSE)
     mov eax, cr4
     or  eax, 0x00000010    ; PSE (4 MB paging)
     mov cr4, eax
 
-    ; Enable paging
+    ; Enable paging (set PG bit in CR0)
     mov eax, cr0
     or  eax, 0x80000000    ; PG flag
     mov cr0, eax
 
-    ; Jump into higher half first, cannot use C because call stack is still not working
+    ; Jump into higher half first (we're now paging enabled)
     lea eax, [loader_virtual]
     jmp eax
 
 loader_virtual:
-    mov dword [_paging_kernel_page_directory], 0
-    invlpg [0]                                ; Delete identity mapping and invalidate TLB cache for first page
+    ; We're running in higher half virtual addresses now.
+    ; Do NOT remove identity mapping here — kernel expects PDE[0] present at startup.
+    ; Set up stack and call C kernel entrypoint.
     mov esp, kernel_stack + KERNEL_STACK_SIZE ; Setup stack register to proper location
     call kernel_setup
+
 .loop:
     jmp .loop                                 ; loop forever
 
@@ -62,7 +87,7 @@ load_gdt:
     cli
     mov  eax, [esp+4]
     lgdt [eax] ; Load GDT from GDTDescriptor, eax at this line will point GDTR location
-    
+
     ; Set bit-0 (Protection Enable bit-flag) in Control Register 0 (CR0)
     ; This is optional, as usually GRUB already start with protected mode flag enabled
     mov  eax, cr0
@@ -86,13 +111,14 @@ set_tss_register:
     ltr ax
     ret
 
+global kernel_execute_user_program ; execute initial user program from kernel
 kernel_execute_user_program:
     mov  eax, 0x20 | 0x3
     mov  ds, ax
     mov  es, ax
     mov  fs, ax
     mov  gs, ax
-    
+
     ; Using iret (return instruction for interrupt) technique for privilege change
     ; Stack values will be loaded into these register:
     ; [esp] -> eip, [esp+4] -> cs, [esp+8] -> eflags, [] -> user esp, [] -> user ss
@@ -108,5 +134,3 @@ kernel_execute_user_program:
     push eax ; eip register to jump back
 
     iret
-
-

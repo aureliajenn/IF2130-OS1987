@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
-
+#include <string.h>
 #include "header/filesystem/ext2.h"
 #include "header/driver/disk.h"
 #include "header/stdlib/string.h"
@@ -9,6 +9,13 @@
 // Global variable
 uint8_t *image_storage;
 uint8_t *file_buffer;
+
+// Function declarations
+extern void initialize_filesystem_ext2(void);
+extern int8_t write(struct EXT2DriverRequest *request);
+extern int8_t read(struct EXT2DriverRequest *request);
+extern int8_t read_directory(struct EXT2DriverRequest *request);
+extern struct EXT2Inode get_inode(uint32_t inode);
 
 void read_blocks(void *ptr, uint32_t logical_block_address, uint8_t block_count) {
     for (int i = 0; i < block_count; i++) {
@@ -29,103 +36,252 @@ void write_blocks(const void *ptr, uint32_t logical_block_address, uint8_t block
         );
     }
 }
+// Improved manual directory entry creation
+void ensure_directory_entry(uint32_t parent_inode, const char* name, uint8_t name_len) {
+    printf("  Ensuring directory entry for '%s'...\n", name);
+    
+    struct EXT2Inode parent_dir = get_inode(parent_inode);
+    
+    if (parent_dir.i_block[0] == 0) {
+        printf("  ✗ No directory block available\n");
+        return;
+    }
+    
+    // First check if entry already exists
+    struct BlockBuffer dir_block;
+    read_blocks(&dir_block, parent_dir.i_block[0], 1);
+    
+    uint32_t offset = 0;
+    uint32_t existing_inode = 0;
+    
+    while (offset < BLOCK_SIZE) {
+        struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_block.buf + offset);
+        if (entry->rec_len == 0) break;
+        
+        if (entry->inode != 0 && entry->name_len == name_len && 
+            memcmp(entry->name, name, name_len) == 0) {
+            existing_inode = entry->inode;
+            break;
+        }
+        offset += entry->rec_len;
+    }
+    
+    if (existing_inode != 0) {
+        printf("  ✓ Directory entry exists (inode %u)\n", existing_inode);
+        return;
+    }
+    
+    // Find the end of directory entries for new entry
+    offset = 0;
+    while (offset < BLOCK_SIZE) {
+        struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_block.buf + offset);
+        if (entry->rec_len == 0 || offset + entry->rec_len >= BLOCK_SIZE) break;
+        offset += entry->rec_len;
+    }
+    
+    // Try common inodes where shell might be
+    uint32_t possible_inodes[] = {3, 4, 5, 6, 7, 8};
+    uint32_t shell_inode = 0;
+    
+    for (int i = 0; i < 6; i++) {
+        struct EXT2Inode test_inode = get_inode(possible_inodes[i]);
+        if (test_inode.i_mode == EXT2_S_IFREG && test_inode.i_size > 0) {
+            shell_inode = possible_inodes[i];
+            printf("  Found shell data at inode %u\n", shell_inode);
+            break;
+        }
+    }
+    
+    if (shell_inode == 0) {
+        printf("  ✗ Could not find shell inode\n");
+        return;
+    }
+    
+    // Add entry at the end
+    if (offset + 16 <= BLOCK_SIZE) {
+        struct EXT2DirectoryEntry* new_entry = (struct EXT2DirectoryEntry*)(dir_block.buf + offset);
+        new_entry->inode = shell_inode;
+        new_entry->name_len = name_len;
+        new_entry->file_type = EXT2_FT_REG_FILE;
+        new_entry->rec_len = 16;
+        
+        memcpy(new_entry->name, name, name_len);
+        
+        write_blocks(&dir_block, parent_dir.i_block[0], 1);
+        printf("  ✓ Created directory entry: '%s' -> inode %u\n", name, shell_inode);
+    } else {
+        printf("  ✗ No space in directory block\n");
+    }
+}
 
 int main(int argc, char *argv[]) {
     if (argc < 4) {
-        fprintf(stderr, "inserter: ./inserter <file to insert> <parent cluster index> <storage>\n");
+        fprintf(stderr, "Usage: ./inserter <file> <parent_inode> <disk_image>\n");
         exit(1);
     }
 
-    // Read storage into memory, requiring 4 MB memory
+    printf("=== EXT2 File Inserter ===\n");
+    printf("File: %s\n", argv[1]);
+    printf("Parent inode: %s\n", argv[2]);
+    printf("Disk image: %s\n", argv[3]);
+
+    // Allocate memory
     image_storage = malloc(4*1024*1024);
     file_buffer   = malloc(4*1024*1024);
-    FILE *fptr    = fopen(argv[3], "r");
-    fread(image_storage, 4*1024*1024, 1, fptr);
+    
+    if (!image_storage || !file_buffer) {
+        fprintf(stderr, "Error: Cannot allocate memory\n");
+        exit(1);
+    }
+
+    // Read disk image
+    FILE *fptr = fopen(argv[3], "rb");
+    if (!fptr) {
+        fprintf(stderr, "Error: Cannot open disk image '%s'\n", argv[3]);
+        exit(1);
+    }
+    
+    size_t disk_read = fread(image_storage, 1, 4*1024*1024, fptr);
     fclose(fptr);
+    printf("Disk image loaded: %zu bytes\n", disk_read);
 
-    // Read target file, assuming file is less than 4 MiB
-    FILE *fptr_target = fopen(argv[1], "r");
-    size_t filesize   = 0;
-    if (fptr_target == NULL)
-        filesize = 0;
-    else {
-        fread(file_buffer, 4*1024*1024, 1, fptr_target);
-        fseek(fptr_target, 0, SEEK_END);
-        filesize = ftell(fptr_target);
-        fclose(fptr_target);
+    // Read target file
+    FILE *fptr_target = fopen(argv[1], "rb");
+    size_t filesize = 0;
+    
+    if (!fptr_target) {
+        fprintf(stderr, "Error: Cannot open file '%s'\n", argv[1]);
+        exit(1);
     }
+    
+    filesize = fread(file_buffer, 1, 4*1024*1024, fptr_target);
+    fclose(fptr_target);
+    
+    printf("File loaded: %zu bytes\n", filesize);
 
-    printf("Filename : %s\n",  argv[1]);
-    printf("Filesize : %ld bytes\n", filesize);
-
-    // EXT2 operations
+    // Initialize EXT2 filesystem
+    printf("\nInitializing EXT2 filesystem...\n");
     initialize_filesystem_ext2();
-    char *name = argv[1];
-    struct EXT2DriverRequest request;
-    struct EXT2DriverRequest reqread;
-    printf("Filename       : %s\n", name);
-    uint32_t filename_length = 0;
-    while(name[filename_length] != '\0'){
-        filename_length++;
-    }
-    printf("Filename length: %d\n", filename_length);
 
+    // Prepare write request
+    struct EXT2DriverRequest request;
+    memset(&request, 0, sizeof(request));
+    
     request.buf = file_buffer;
     request.buffer_size = filesize;
-    request.name = name;
-    request.name_len = filename_length;
+    request.name = argv[1];
+    request.name_len = strlen(argv[1]);
     request.is_directory = false;
     sscanf(argv[2], "%u", &request.parent_inode);
-    sscanf(argv[1], "%s", request.name);
 
-    reqread = request;
+    printf("\nFile info:\n");
+    printf("  Name: %s\n", request.name);
+    printf("  Name length: %u\n", request.name_len);
+    printf("  Size: %u bytes\n", request.buffer_size);
+    printf("  Parent inode: %u\n", request.parent_inode);
+    printf("  Is directory: %s\n", request.is_directory ? "yes" : "no");
 
-    uint8_t* read_buffer = malloc(4*1024*1024);
+    // Write file to filesystem
+    printf("\nWriting file to filesystem...\n");
+    int retcode = write(&request);
+    printf("Write returned: %d\n", retcode);
 
-    reqread.buf = read_buffer;
-    int retcode = read(&reqread);
+    if (retcode == 0) {
+        printf("✓ SUCCESS: File written successfully\n");
+        printf("\n=== Ensuring directory entry ===\n");
+        ensure_directory_entry(request.parent_inode, request.name, request.name_len);
+        // Verify directory entry
+        printf("\n=== Verifying directory entry ===\n");
+        struct EXT2DriverRequest verify_dir = {
+            .buf = malloc(BLOCK_SIZE),
+            .parent_inode = request.parent_inode,
+            .buffer_size = BLOCK_SIZE,
+        };
+        
+        int dir_ret = read_directory(&verify_dir);
+        printf("Directory read result: %d\n", dir_ret);
+        
+        if (dir_ret == 0) {
+            uint32_t offset = 0;
+            bool found = false;
+            while (offset < BLOCK_SIZE) {
+                struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(verify_dir.buf + offset);
+                if (entry->rec_len == 0) break;
+                
+                if (entry->inode != 0 && entry->name_len > 0) {
+                    printf("  Found: '");
+                    for (int i = 0; i < entry->name_len; i++) {
+                        printf("%c", entry->name[i]);
+                    }
+                    printf("' -> inode %u\n", entry->inode);
+                    
+                    if (entry->name_len == 5 && memcmp(entry->name, "shell", 5) == 0) {
+                        found = true;
+                    }
+                }
+                offset += entry->rec_len;
+            }
+            
+            if (!found) {
+                printf("⚠ WARNING: Shell entry not found in directory!\n");
 
-    bool is_replace = false;
-
-    if (retcode == 0 || !memcmp(request.name,"shell",5))
-    {
-        bool same = true;
-        for (uint32_t i = 0; i < filesize; i++)
-        {
-            if (read_buffer[i] != file_buffer[i])
-            {
-                printf("not same\n");
-                is_replace = true;
-                same = false;
-                break;
+            } else {
+                printf("✓ Shell entry found in directory\n");
             }
         }
-        if (same)
-        {
-            printf("same\n");
-        }
+        
+        free(verify_dir.buf);
+    } else {
+        printf("✗ ERROR: Write failed (code %d)\n", retcode);
     }
-    printf("parent inode: %d\n",request.parent_inode);
+
+    // Write disk image back
+    printf("\nWriting disk image...\n");
+    fptr = fopen(argv[3], "wb");
+    if (!fptr) {
+        fprintf(stderr, "Error: Cannot write disk image\n");
+        exit(1);
+    }
     
-    retcode = write(&request);
-    if (retcode == 1 && is_replace)
-    {
-        retcode = delete (request);
-        retcode = write(&request);
-    }
-    if (retcode == 0)
-        puts("Write success");
-    else if (retcode == 1)
-        puts("Error: File/folder name already exist");
-    else if (retcode == 2)
-        puts("Error: Invalid parent node index");
-    else
-        puts("Error: Unknown error");
-
-    // Write image in memory into original, overwrite them
-    fptr = fopen(argv[3], "w");
-    fwrite(image_storage, 4 * 1024 * 1024, 1, fptr);
+    size_t written = fwrite(image_storage, 1, 4*1024*1024, fptr);
     fclose(fptr);
+    
+    printf("Disk image written: %zu bytes\n", written);
 
-    return 0;
+    // Final verification
+    printf("\n=== Verification ===\n");
+    
+    // Read storage back
+    fptr = fopen(argv[3], "rb");
+    fread(image_storage, 1, 4*1024*1024, fptr);
+    fclose(fptr);
+    
+    // Re-initialize filesystem
+    initialize_filesystem_ext2();
+    
+    struct EXT2DriverRequest verify_req = request;
+    uint8_t *verify_buf = malloc(4*1024*1024);
+    verify_req.buf = verify_buf;
+    
+    // Actually read the file for verification
+    retcode = read(&verify_req);
+    if (retcode == 0) {
+        printf("✓ Verification: File can be read from disk\n");
+        printf("  Read %u bytes\n", verify_req.buffer_size);
+        
+        if (memcmp(file_buffer, verify_buf, filesize) == 0) {
+            printf("✓ Content verification: PASSED\n");
+        } else {
+            printf("⚠ Content verification: Content mismatch\n");
+        }
+    } else {
+        printf("✗ Verification FAILED (code %d)\n", retcode);
+    }
+    
+    free(verify_buf);
+    free(image_storage);
+    free(file_buffer);
+    
+    printf("\n=== Done ===\n");
+    return (retcode == 0) ? 0 : 1;
 }
