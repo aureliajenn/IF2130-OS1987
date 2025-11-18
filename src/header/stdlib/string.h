@@ -56,5 +56,10 @@ void *memmove(void *dest, const void *src, size_t n);
  * C standard strlen, returns length of string not including \0
  */
 size_t strlenCustom(const char *str);
-
+int strcmp(const char *s1, const char *s2);
+int strncmp(const char *s1, const char *s2, int n);
+void strcpy(char *dst, const char *src);
+void strncpy(char *dst, const char *src, int n);
+void strcat(char *dst, const char *src);
+char *strstr(const char *haystack, const char *needle);
 #endif

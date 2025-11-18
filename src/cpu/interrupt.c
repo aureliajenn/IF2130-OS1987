@@ -110,10 +110,15 @@ void syscall(struct InterruptFrame frame) {
             break;
         
         case 3: // delete
-            *((int8_t*) frame.cpu.general.ecx) = delete(
-                *(struct EXT2DriverRequest*) frame.cpu.general.ebx
-            );
+            {
+            struct EXT2DriverRequest req;
+            memcpy(&req, (void*)frame.cpu.general.ebx, sizeof(struct EXT2DriverRequest));
+            int32_t ret = delete(req);
+            if (frame.cpu.general.ecx)
+                *((int32_t*)frame.cpu.general.ecx) = ret;
             break;
+        }
+
         
         case 4: // get_keyboard_buffer
             get_keyboard_buffer((char*) frame.cpu.general.ebx);
@@ -159,7 +164,6 @@ void main_interrupt_handler(struct InterruptFrame frame) {
     
     switch (intno) {
         case PIC1_OFFSET + IRQ_KEYBOARD:
-            // DEBUG: Print setiap kali keyboard interrupt masuk
             keyboard_isr();
             pic_ack(IRQ_KEYBOARD);
             break;

@@ -50,3 +50,57 @@ size_t strlenCustom(const char *str) {
         len++;
     return len;
 }
+int strcmp(const char *s1, const char *s2) {
+    while (*s1 && (*s1 == *s2)) {
+        s1++;
+        s2++;
+    }
+    return *(const uint8_t*)s1 - *(const uint8_t*)s2;
+}
+
+int strncmp(const char *s1, const char *s2, int n) {
+    while (n > 0 && *s1 && (*s1 == *s2)) {
+        s1++;
+        s2++;
+        n--;
+    }
+    if (n == 0) return 0;
+    return *(const uint8_t*)s1 - *(const uint8_t*)s2;
+}
+
+void strcpy(char *dst, const char *src) {
+    while (*src) {
+        *dst++ = *src++;
+    }
+    *dst = '\0';
+}
+
+void strncpy(char *dst, const char *src, int n) {
+    int i = 0;
+    for (; i < n && src[i] != '\0'; i++)
+        dst[i] = src[i];
+    for (; i < n; i++)
+        dst[i] = '\0';
+}
+
+void strcat(char *dst, const char *src) {
+    while (*dst) dst++;
+    while (*src) *dst++ = *src++;
+    *dst = '\0';
+}
+
+char *strstr(const char *haystack, const char *needle) {
+    if (!*needle) return (char*)haystack;
+
+    for (; *haystack; haystack++) {
+        const char *h = haystack;
+        const char *n = needle;
+
+        while (*h && *n && (*h == *n)) {
+            h++; n++;
+        }
+        if (!*n)
+            return (char*)haystack;
+    }
+    return NULL;
+}
