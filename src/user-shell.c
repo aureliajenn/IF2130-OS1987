@@ -662,76 +662,83 @@ void cmd_cd(struct Command *cmd) {
 
 // Built-in command: ls
 void cmd_ls(struct Command *cmd) {
-    (void)cmd;
-    struct BlockBuffer bl[BLOCK_COUNT];
-    memset(bl, 0, sizeof(bl));
-    
-    struct EXT2DriverRequest request = {
-        .buf = bl,
+    uint32_t target_inode = cwd_inode;
+    uint32_t parent_inode = 0;
+    char fname[256];
+    uint8_t ftype = 0;
+
+    // If ls has argument → treat as path
+    if (cmd->argc >= 2) {
+        char *path = cmd->args[1];
+
+        int r = resolve_path(path, cwd_inode, &parent_inode, &target_inode, fname, &ftype);
+
+        if (r != 0) {
+            buffer_puts("ls: cannot access: no such file or directory\n");
+            return;
+        }
+
+        // If resolves to a file → cannot ls
+        if (target_inode != 0 && ftype == EXT2_FT_REG_FILE) {
+            buffer_puts(fname);
+            buffer_puts("\n");
+            return;
+        }
+    }
+
+    // Now: target_inode must be a directory
+    struct BlockBuffer dir_buf[BLOCK_COUNT];
+
+    struct EXT2DriverRequest req = {
+        .buf = dir_buf,
         .name = "",
         .name_len = 0,
-        .parent_inode = cwd_inode,
+        .parent_inode = target_inode,
         .buffer_size = BLOCK_SIZE * BLOCK_COUNT,
         .is_directory = true
     };
-    
-    int8_t retcode;
-    sys_read_dir(&request, &retcode);
-    
-    if (retcode != 0) {
-        buffer_puts("ls: cannot read directory (error ");
-        buffer_put_uint_dec((uint8_t)retcode);
-        buffer_puts(")\n");
+
+    int8_t rc;
+    sys_read_dir(&req, &rc);
+
+    if (rc != 0) {
+        buffer_puts("ls: cannot read directory\n");
         return;
     }
-    
-    uint8_t *buf_ptr = (uint8_t *)bl;
-    uint32_t offset = 0;
-    int entry_count = 0;
-    
-    while (offset + 8 <= BLOCK_SIZE * BLOCK_COUNT && entry_count < 100) {
-        struct EXT2DirectoryEntry *entry = 
-            (struct EXT2DirectoryEntry *)(buf_ptr + offset);
-        
-        // Validate rec_len
-        if (entry->rec_len < 8 || entry->rec_len > BLOCK_SIZE * BLOCK_COUNT - offset) {
+
+    // Iterate directory entries
+    uint8_t *ptr = (uint8_t *)dir_buf;
+    uint32_t off = 0;
+
+    while (off + 8 <= BLOCK_SIZE * BLOCK_COUNT) {
+        struct EXT2DirectoryEntry *e = (struct EXT2DirectoryEntry *)(ptr + off);
+
+        if (e->rec_len < 8)
             break;
-        }
-        
-        // Only show valid entries
-        if (entry->inode != 0 && entry->name_len > 0 ) {
+
+        if (e->inode != 0 && e->name_len > 0) {
+            char namebuf[256];
+            for (uint8_t i = 0; i < e->name_len; i++)
+                namebuf[i] = e->name[i];
+            namebuf[e->name_len] = '\0';
+
             // Skip "." and ".."
-            bool is_dot = (entry->name_len == 1 && entry->name[0] == '.');
-            bool is_dotdot = (entry->name_len == 2 && 
-                             entry->name[0] == '.' && entry->name[1] == '.');
-            
-            if (!is_dot && !is_dotdot) {
-                // Build name
-                char namebuf[256];
-                uint8_t nlen = entry->name_len;
-                
-                for (uint8_t k = 0; k < nlen; k++) {
-                    namebuf[k] = entry->name[k];
-                }
-                namebuf[nlen] = '\0';
-                
+            if (strcmp(namebuf, ".") != 0 && strcmp(namebuf, "..") != 0) {
                 buffer_puts(namebuf);
-                
-                // Add '/' for directories
-                if (entry->file_type == EXT2_FT_DIR) {
-                    buffer_putchar('/');
-                }
-                
-                buffer_puts("  ");
+
+                if (e->file_type == EXT2_FT_DIR)
+                    buffer_puts("/");
+
+                buffer_puts(" ");
             }
         }
-        
-        offset += entry->rec_len;
-        entry_count++;
+
+        off += e->rec_len;
     }
-    
-    buffer_putchar('\n');
+
+    buffer_puts("\n");
 }
+
 // Built-in command: mkdir
 void cmd_mkdir(struct Command *cmd) {
     if (cmd->argc < 2) {
