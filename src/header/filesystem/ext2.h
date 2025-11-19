@@ -408,4 +408,15 @@ void sync_node(struct EXT2Inode *node, uint32_t inode);
  */
 bool if_dir_exist(uint32_t inode);
 
+
+/**
+ * @brief Find an entry in a directory by name
+ * @param request The request containing the name to search for
+ * @param is_valid_file Output parameter indicating if the found entry is valid
+ * @return The inode number of the found entry, or 0 if not found
+ */
+uint32_t find_entry_inode(struct EXT2DriverRequest* request, bool *is_valid_file);
+
+struct EXT2Inode get_inode(uint32_t inode);
+
 #endif

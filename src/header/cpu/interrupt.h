@@ -125,7 +125,15 @@ struct InterruptFrame {
     struct InterruptStack int_stack;
 } __attribute__((packed));
 
+struct TSSEntry {
+    uint32_t prev_tss; // Previous TSS 
+    uint32_t esp0;     // Stack pointer to load when changing to kernel mode
+    uint32_t ss0;      // Stack segment to load when changing to kernel mode
+    // Unused variables
+    uint32_t unused_register[23];
+} __attribute__((packed));
 
+extern struct TSSEntry _interrupt_tss_entry;
 
 // Activate PIC mask for keyboard only
 void activate_keyboard_interrupt(void);
@@ -153,4 +161,20 @@ void pic_remap(void);
  * @param frame Information about CPU during interrupt is raised
  */
 void main_interrupt_handler(struct InterruptFrame frame);
+
+void initialize_tss(void);
+void set_tss_kernel_current_stack(void);
+
+/* in interrupt.h - add these declarations somewhere near other function prototypes */
+
+/* Kernel helpers used by syscall */
+char get_keyboard_char_blocking(void);
+
+/* Kernel text output helper used by syscall */
+void putchar_kernel(char c, uint8_t color);
+
+/* Syscall handler (implemented in interrupt.c) */
+/* NOTE: handler accepts frame BY-VALUE to match assembly stub */
+void syscall(struct InterruptFrame frame);
+
 #endif

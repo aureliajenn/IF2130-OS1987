@@ -5,6 +5,8 @@
         "interrupt.h": "c",
         "idt.h": "c",
         "framebuffer.h": "c",
-        "ext2.h": "c"
+        "ext2.h": "c",
+        "gdt.h": "c",
+        "kernel_text.h": "c"
     },
 }

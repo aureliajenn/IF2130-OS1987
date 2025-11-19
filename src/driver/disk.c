@@ -6,7 +6,7 @@ static void ATA_busy_wait() {
 }
 
 static void ATA_DRQ_wait() {
-    while (!(in(0x1F7) & ATA_STATUS_RDY));
+    while (!(in(0x1F7) & ATA_STATUS_DRQ));  
 }
 
 void read_blocks(void *ptr, uint32_t logical_block_address, uint8_t block_count) {
@@ -36,7 +36,6 @@ void write_blocks(const void *ptr, uint32_t logical_block_address, uint8_t block
     out(0x1F4, (uint8_t) (logical_block_address >> 8));
     out(0x1F5, (uint8_t) (logical_block_address >> 16));
     out(0x1F7, 0x30);
-
     for (uint32_t i = 0; i < block_count; i++) {
         ATA_busy_wait();
         ATA_DRQ_wait();
@@ -44,4 +43,3 @@ void write_blocks(const void *ptr, uint32_t logical_block_address, uint8_t block
             out16(0x1F0, ((uint16_t*) ptr)[HALF_BLOCK_SIZE*i + j]);
     }
 }
-

@@ -78,8 +78,7 @@ void keyboard_isr(void) {
     // deteksi extended scancode prefix (0xE0)
     if (scancode == EXTENDED_SCANCODE_BYTE) {
         keyboard_state.read_extended_mode = true;
-        pic_ack(IRQ_KEYBOARD);
-        return;
+        return;  
     }
 
     // jika extended mode, proses tombol lanjutan
@@ -113,8 +112,7 @@ void keyboard_isr(void) {
                 break;
         }
 
-        pic_ack(IRQ_KEYBOARD);
-        return;
+        return;  
     }
 
     // tangani tombol biasa/non-extended
@@ -160,5 +158,4 @@ void keyboard_isr(void) {
             break;
     }
 
-    pic_ack(IRQ_KEYBOARD);
 }
