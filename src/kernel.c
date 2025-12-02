@@ -14,6 +14,7 @@
 #include "header/memory/paging.h"
 #include "header/cpu/portio.h"
 #include "header/process/process.h"
+#include "header/scheduler/scheduler.h"
 
 void kernel_setup(void) {
     /* 1) Basic kernel initialization */
@@ -91,18 +92,23 @@ void kernel_setup(void) {
     }
 
     puts("    Shell process created successfully\n", 39, 0x0A);
+    // puts("Before scheduler_init\n\n\n", 21, 0x0F); ini buat debug doang
+    scheduler_init();
+    scheduler_switch_to_next_process();
+    // puts("After scheduler_init\n", 20, 0x0A); ini juga
 
     /* 9) Switch ke address space proses 0 */
     paging_use_page_directory(_process_list[0].context.page_directory_virtual_addr);
 
-    /* Enable interrupt & aktifkan keyboard state sebelum masuk user mode */
     __asm__ volatile("sti");
+    puts("after sti\n", 20, 0x0A);
     keyboard_state_activate();
 
     puts("[*] Jumping to user-mode shell...\n", 36, 0x0E);
 
     /* 10) Lompat ke user mode, mulai eksekusi di 0x0 */
     kernel_execute_user_program((void*)0x0);
+
 
     /* Harusnya tidak pernah kembali ke sini */
     puts("ERROR: Returned from user mode!\n", 33, 0x0C);

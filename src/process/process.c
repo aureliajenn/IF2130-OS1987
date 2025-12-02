@@ -11,6 +11,19 @@ struct ProcessState process_manager_state = {
     .total_pid = 0,
 };
 
+struct ProcessControlBlock* process_get_current_running_pcb_pointer(void) {
+    int idx = process_manager_state.cur_idx;
+
+    if (idx < 0 || idx >= PROCESS_COUNT_MAX)
+        return NULL;
+
+    if (!_process_list[idx].metadata.active)
+        return NULL;
+
+    return &_process_list[idx];
+}
+
+
 void getActivePCB(struct ProcessControlBlock* ptr,int* count){
     *count = 0;
     for(int i=0;i<PROCESS_COUNT_MAX;i++){
