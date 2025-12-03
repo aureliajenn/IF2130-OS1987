@@ -44,34 +44,33 @@ brew install i686-elf-gcc nasm qemu
 > MacOS nakama~ 🗾  
 > Jangan lupa mengganti Makefile dengan versi khusus macOS yang sudah disediakan, ya~
 
+#### 🚧 Compile dulu dunia os1987-mu !
 ```bash
-# 🚧 Compile dulu dunia os1987-mu !
 make build
 ```
-
+#### 📦 Bentuk image untuk filesystem-nya
 ```bash
-# 📦 Bentuk image untuk filesystem-nya
 make disk
 ```
 
+#### 📥 Masukkan program ke dalam dunia os1987-mu!
 ```bash
-# 📥 Masukkan program ke dalam dunia os1987-mu!
 make insert-shell
 make insert-clock
 ```
 
+#### 🚀 Jalankan os1987 di QEMU-chan! (emulator pilihan para dewa-dewi)
 ```bash
-# 🚀 Jalankan os1987 di QEMU-chan! (emulator pilihan para dewa-dewi)
 make run
 ```
 
+#### ⚡ Mau cepat dan praktis? Jalankan semuanya otomatis!
 ```bash
-# ⚡ Mau cepat dan praktis? Jalankan semuanya otomatis!
 make run-all
 ```
 
+#### 🧹 Bersih-bersih sisa compile (OS-mu harus tetap moe & rapi~)
 ```bash
-# 🧹 Bersih-bersih sisa compile (OS-mu harus tetap moe & rapi~)
 make clean
 ```
 
