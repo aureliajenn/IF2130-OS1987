@@ -163,3 +163,46 @@ int32_t process_create_user_process(struct EXT2DriverRequest request) {
 exit_cleanup:
     return retcode;
 }
+
+bool process_destroy(uint32_t pid) {
+    int slot = -1;
+    for (int i = 0; i < PROCESS_COUNT_MAX; i++) {
+        if (_process_list[i].metadata.active && 
+            _process_list[i].metadata.pid == pid) {
+            slot = i;
+            break;
+        }
+    }
+    
+    if (slot == -1) {
+        return false;
+    }
+    
+    struct ProcessControlBlock *pcb = &_process_list[slot];
+    
+    bool mem_release_success = release_memory(pcb);
+    if (!mem_release_success) {
+        return false;
+    }
+    
+    pcb->metadata.active = false;
+    pcb->metadata.pid = 0;
+    pcb->metadata.cur_state = READY;
+    
+    memset(pcb->metadata.name, 0, 8);
+    
+    pcb->context.eip = 0;
+    pcb->context.eflags = 0;
+    pcb->context.page_directory_virtual_addr = NULL;
+    
+    memset(&pcb->context.cpu, 0, sizeof(struct CPURegister));
+    
+    process_manager_state.active_process_count--;
+    
+   
+    if (process_manager_state.cur_idx == slot) {
+        process_manager_state.cur_idx = -1;
+    }
+    
+    return true;
+}

@@ -174,7 +174,40 @@ void syscall(struct InterruptFrame frame) {
             framebuffer_clear();
             framebuffer_set_cursor(0, 0);
             break;
-    }
+        case 10: // EXIT
+            struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
+            if(cur != NULL){
+                uint32_t pid = cur->metadata.pid;
+                bool success = process_destroy(pid);
+                if(success){
+                    scheduler_switch_to_next_process();
+                }
+            }
+            // Error Handling atau tidak ada proses, halt
+            for(;;) __asm__("hlt");
+            break;
+        case 11: //Process_create
+            struct EXT2DriverRequest req;
+            memcpy(&req, (void*)frame.cpu.general.ebx, sizeof(struct EXT2DriverRequest));
+            int32_t result = process_create_user_process(req);
+            if(frame.cpu.general.ecx){
+                *((int32_t*)frame.cpu.general.ecx) = result;
+            }
+            break;
+        case 12: //terminasi proses berdasarkan PID Process_destroy
+            uint32_t pid = frame.cpu.general.ebx;
+            bool success = process_destroy(pid);
+            if(frame.cpu.general.ecx){
+                *((int32_t*)frame.cpu.general.ecx) = success ? 1 : 0;
+            }
+            break;
+        case 13: // informasi pada sistem Process_get_info
+            struct ProcessControlBlock *buffer = (struct ProcessControlBlock*) frame.cpu.general.ebx;
+            int *count = (int*) frame.cpu.general.ecx;
+            if(!buffer || !count)  break;
+            getActivePCB(buffer, count);
+            break;            
+    }   
 }
 
 /* Main interrupt handler (book style: pass by value) */
