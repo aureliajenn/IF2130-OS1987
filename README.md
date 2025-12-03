@@ -13,9 +13,9 @@ A simple x86 operating system built from zero with the fighting spirit of senpai
    - [✨ Fitur Utama](#-fitur-utama)  
    - [⭐ ChronoCore Attributes](#-chronocore-attributes)  
 6. [🏛️ Arcane Architecture of OS1987](#️-arcane-architecture-of-os1987)  
-   - 📁 Grimoire Struktur Data Kuno (EXT2 Filesystem)  
-   - 🔄 Process Management  
-   - 🖥️ Interactive Shell  
+   - [📁 Grimoire Struktur Data Kuno (EXT2 Filesystem)](#-grimoire-struktur-data-kuno-ext2-filesystem)  
+   - [🔄 Process Management](#-process-management)  
+   - [🖥️ Interactive Shell](#️-interactive-shell)
 7. [✅ Chronicle of Completion — Status Perjalanan Sang Arsitek](#-chronicle-of-completion--status-perjalanan-sang-arsitek)  
 8. [🙌 What an Absolute Cinema](#-what-an-absolute-cinema)
 
