@@ -47,25 +47,37 @@ brew install i686-elf-gcc nasm qemu
 ```bash
 # 🚧 Compile dulu dunia os1987-mu !
 make build
+```
 
+```bash
 # 📦 Bentuk image untuk filesystem-nya
 make disk
+```
 
+```bash
 # 📥 Masukkan program ke dalam dunia os1987-mu!
 make insert-shell
 make insert-clock
+```
 
+```bash
 # 🚀 Jalankan os1987 di QEMU-chan! (emulator pilihan para dewa-dewi)
 make run
+```
 
+```bash
 # ⚡ Mau cepat dan praktis? Jalankan semuanya otomatis!
 make run-all
+```
 
+```bash
 # 🧹 Bersih-bersih sisa compile (OS-mu harus tetap moe & rapi~)
 make clean
 ```
+
 ## 💻 Legion of Shell Commands
 ### ⚔️ Arcana of the File Realm
+```bash
 ls                     # Lihat isi direktori ()
 cat <file>             # Tampilkan isi file ()
 mkdir <dirname>        # Buat folder baru ()
@@ -84,6 +96,7 @@ kill <pid>             # Akhiri proses (yamete kudastop!)
 clock                  # Tampilkan jam real-time (za warudo!)
 clear                  # Bersihkan terminal ()
 help                   # Lihat semua available command ()
+```
 
 ## 🕰️ ChronoCore, Jantung Waktu Sang Dunia Buatan
 
