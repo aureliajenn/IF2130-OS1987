@@ -1,5 +1,3 @@
-![Credit: 朧月](mascot.jpg)
-
 # ✨🍥 OS1987 
 A simple x86 operating system built from zero with the fighting spirit of senpai and kouhai, featuring a protected mode kernel and a custom scheduler. sugoi desu ne!
 
