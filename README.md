@@ -77,24 +77,29 @@ make clean
 ## 💻 Legion of Shell Commands
 ### ⚔️ Arcana of the File Realm
 ```bash
-ls                     # Lihat isi direktori ()
-cat <file>             # Tampilkan isi file ()
-mkdir <dirname>        # Buat folder baru ()
-cd <dirname>           # Pindah ke dalam folder ()
-cp <src> <dest>        # Salin file (kage bunshin no jutsu!)
-rm <filename>          # Hapus file ()
-mv <src> <dest>        # Pindah/rename file ()
-touch <file> <content> # Buat file baru ()
-find <filename>        # Cari file/folder ()
+ls                     # Lihat isi direktori
+cat <file>             # Tampilkan isi file
+mkdir <dirname>        # Buat folder baru
+cd <dirname>           # Pindah ke dalam folder
+cp <src> <dest>        # Salin file
+rm <filename>          # Hapus file
+mv <src> <dest>        # Pindah/rename file
+touch <file> <content> # Buat file baru
+find <filename>        # Cari file/folder
+```
+
 ### 💫 Dominion of Process 
-exec <program>         # Jalankan program ()
-ps                     # Lihat semua proses aktif ()
-kill <pid>             # Akhiri proses (yamete kudastop!)
+```bash
+exec <program>         # Jalankan program
+ps                     # Lihat semua proses aktif
+kill <pid>             # Akhiri proses
+```
 
 ### 🧹 System Utilities
-clock                  # Tampilkan jam real-time (za warudo!)
-clear                  # Bersihkan terminal ()
-help                   # Lihat semua available command ()
+```bash
+clock                  # Tampilkan jam real-time
+clear                  # Bersihkan terminal
+help                   # Lihat semua available command
 ```
 
 ## 🕰️ ChronoCore, Jantung Waktu Sang Dunia Buatan
