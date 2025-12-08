@@ -13,6 +13,8 @@
 #include "header/filesystem/ext2.h"
 #include "header/memory/paging.h"
 #include "header/cpu/portio.h"
+#include "header/process/process.h"
+#include "header/scheduler/scheduler.h"
 
 void kernel_setup(void) {
     /* 1) Basic kernel initialization */
@@ -68,101 +70,47 @@ void kernel_setup(void) {
         while (1);
     }
 
-    /* 6) Allocate user pages */
-    puts("[*] Allocating user memory pages...\n", 37, 0x07);
-    
-    puts("    Allocating code page at 0x00000000...", 42, 0x07);
-    if (!paging_allocate_user_page_frame(&_paging_kernel_page_directory, (void*)0x00000000)) {
-        puts(" FAIL\n", 6, 0x0C);
-        while (1);
-    }
-    puts(" OK\n", 4, 0x0A);
-
-    puts("    Allocating stack page at 0x00400000...", 43, 0x07);
-    if (!paging_allocate_user_page_frame(&_paging_kernel_page_directory, (void*)0x00400000)) {
-        puts(" FAIL\n", 6, 0x0C);
-        while (1);
-    }
-    puts(" OK\n", 4, 0x0A);
-
-    /* 7) Read shell binary */
-    puts("[*] Loading shell binary...\n", 29, 0x07);
+    /* 6) (BARU) Siapkan EXT2 request untuk shell */
+    puts("[*] Creating initial process (shell)...\n", 40, 0x07);
 
     struct EXT2DriverRequest req = {
-        .buf          = (uint8_t*)0x0,
+        .buf          = (uint8_t*)0x0,   // entrypoint user
         .name         = "shell",
         .name_len     = 5,
-        .parent_inode = 2,
-        .buffer_size  = 0x100000
+        .parent_inode = 2,               // root dir
+        .buffer_size  = 0x100000         // 1 MiB
     };
 
-    int8_t status = read(&req);
-
-    // FORCE re-enable interrupt setelah read
-    __asm__ volatile("sti");  // ← TAMBAHKAN INI
-
-    if (status != 0) {
-        puts("    ERROR: Cannot read shell\n", 29, 0x0C);
-        while (1);
-    }
-    puts("    Shell loaded at 0x00000000\n", 30, 0x0A);
-
-    /* 8) Verify memory access */
-    puts("[*] Verifying user memory access...\n", 37, 0x07);
-
-    volatile uint8_t *user_code  = (uint8_t*)0x0;
-    volatile uint8_t *user_stack = (uint8_t*)0x400000;
-
-    uint8_t saved0 = user_code[0];
-    uint8_t saved1 = user_code[1];
-    uint8_t saved_stack = user_stack[0];
-
-    puts("    Testing stack area write...", 31, 0x07);
-    user_stack[0] = 0x90;
-    if (user_stack[0] != 0x90) {
-        puts(" FAIL\n", 6, 0x0C);
-        while (1);
-    }
-    puts(" OK\n", 4, 0x0A);
-
-    puts("    Testing code area write...", 30, 0x07);
-    user_code[0] = 0x90;
-    if (user_code[0] != 0x90) {
-        puts(" FAIL\n", 6, 0x0C);
-        while (1);
-    }
-    puts(" OK\n", 4, 0x0A);
-
-    user_code[0] = saved0;
-    user_code[1] = saved1;
-    user_stack[0] = saved_stack;
-
-    /* 9) TEST KEYBOARD IN KERNEL MODE */
-    puts("\n[*] Testing keyboard in KERNEL mode...\n", 41, 0x0E);
-
-    // Force enable interrupt
-    __asm__ volatile("sti");
-    activate_keyboard_interrupt();
-    keyboard_state_activate();
-
-
-    /* 10) Update TSS before privilege change */
+    /* 7) Update TSS stack sebelum privilege change */
     set_tss_kernel_current_stack();
 
-    /* Small delay */
-    for (volatile int i = 0; i < 1000000; i++);
+    /* 8) Create user process via process manager */
+    int32_t rc = process_create_user_process(req);
+    if (rc != PROCESS_CREATE_SUCCESS) {
+        puts("    ERROR: Failed to create shell process\n", 44, 0x0C);
+        while (1);
+    }
 
-    /* 11) Diagnostic summary */
-    puts("\n========================================\n", 41, 0x0B);
-    puts("Diagnostic Summary - TSS: OK - PDE[0]: OK\n", 43, 0x0A);
-    puts("PDE[768]: OK - User frame: OK - Shell: OK\n", 43, 0x0A);
-    puts("========================================\n", 41, 0x0B);
-    puts("\n[*] Jumping to shell...\n\n", 26, 0x0E);
+    puts("    Shell process created successfully\n", 39, 0x0A);
+    // puts("Before scheduler_init\n\n\n", 21, 0x0F); ini buat debug doang
+    scheduler_init();
+    scheduler_switch_to_next_process();
+    // puts("After scheduler_init\n", 20, 0x0A); ini juga
 
-    /* 12) Jump to user mode */
+    /* 9) Switch ke address space proses 0 */
+    paging_use_page_directory(_process_list[0].context.page_directory_virtual_addr);
+
+    __asm__ volatile("sti");
+    puts("after sti\n", 20, 0x0A);
+    keyboard_state_activate();
+
+    puts("[*] Jumping to user-mode shell...\n", 36, 0x0E);
+
+    /* 10) Lompat ke user mode, mulai eksekusi di 0x0 */
     kernel_execute_user_program((void*)0x0);
 
-    /* Should not return */
+
+    /* Harusnya tidak pernah kembali ke sini */
     puts("ERROR: Returned from user mode!\n", 33, 0x0C);
     while (1);
 }

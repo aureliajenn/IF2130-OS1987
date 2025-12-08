@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "header/filesystem/ext2.h"
+#include "header/process/process.h"
 #include "header/stdlib/stdtype.h"
 #include "header/stdlib/string.h"
 
@@ -13,8 +14,8 @@
 #define MAX_PATH_LENGTH 256
 #define BLOCK_COUNT 16
 
-// Syscall wrapper
-void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
+// do_syscall wrapper
+void do_syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
     __asm__ volatile("mov %0, %%ebx" : : "r"(ebx));
     __asm__ volatile("mov %0, %%ecx" : : "r"(ecx));
     __asm__ volatile("mov %0, %%edx" : : "r"(edx));
@@ -22,48 +23,69 @@ void syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
     __asm__ volatile("int $0x30");
 }
 
-// Helper syscalls (note: retcode pointers expect int8_t in kernel)
+// Helper do_syscalls (note: retcode pointers expect int8_t in kernel)
 void sys_read(struct EXT2DriverRequest *request, int8_t *retcode) {
-    syscall(0, (uint32_t)request, (uint32_t)retcode, 0);
+    do_syscall(0, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
 void sys_read_dir(struct EXT2DriverRequest *request, int8_t *retcode) {
-    syscall(1, (uint32_t)request, (uint32_t)retcode, 0);
+    do_syscall(1, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
 void sys_write(struct EXT2DriverRequest *request, int8_t *retcode) {
-    syscall(2, (uint32_t)request, (uint32_t)retcode, 0);
+    do_syscall(2, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
 void sys_delete(struct EXT2DriverRequest *request, int8_t *retcode) {
-    syscall(3, (uint32_t)request, (uint32_t)retcode, 0);
+    do_syscall(3, (uint32_t)request, (uint32_t)retcode, 0);
 }
 
 void sys_get_keyboard(char *buf) {
-    syscall(4, (uint32_t)buf, 0, 0);
+    do_syscall(4, (uint32_t)buf, 0, 0);
 }
 
 void sys_putchar(char c, uint32_t color) {
-    syscall(5, (uint32_t)c, color, 0);
+    do_syscall(5, (uint32_t)c, color, 0);
 }
 
 void sys_puts(char *str, uint32_t len, uint32_t color) {
-    syscall(6, (uint32_t)str, len, color);
+    do_syscall(6, (uint32_t)str, len, color);
 }
 
 void sys_activate_keyboard() {
-    syscall(7, 0, 0, 0);
+    do_syscall(7, 0, 0, 0);
 }
 
 void sys_move_cursor(uint32_t row, uint32_t col) {
-    syscall(8, row, col, 0);
+    do_syscall(8, row, col, 0);
 }
 
 void sys_clear_screen() {
-    syscall(9, 0, 0, 0);
+    do_syscall(9, 0, 0, 0);
 }
 
+void sys_exit_process(int32_t exit_code){
+    do_syscall(10, (uint32_t) exit_code,0,0);
+    while(1) __asm__("hlt");
 
+}
+
+int32_t sys_create_process(struct EXT2DriverRequest *req){
+    int32_t retcode;
+    do_syscall(11, (uint32_t)req, (uint32_t)&retcode, 0);
+    return retcode;
+}
+
+int32_t sys_process_destroy(uint32_t pid){
+    int32_t retcode;
+    do_syscall(12, pid, (uint32_t)&retcode, 0);
+    return retcode;
+}
+
+void sys_get_info_process(struct ProcessControlBlock *buffer, int *count){
+    do_syscall(13, (uint32_t)buffer, (uint32_t)count, 0);
+
+}
 // Shell state
 static char cwd_path[MAX_PATH_LENGTH] = "/";
 static uint32_t cwd_inode = 2; // Root inode
@@ -480,7 +502,55 @@ uint32_t lookup_in_cwd(const char *name, uint8_t *type_out) {
     return 0;   // not found
 }
 
+void int_to_string(int32_t num, char *str) {
+    if (num == 0) {
+        str[0] = '0';
+        str[1] = '\0';
+        return;
+    }
+    
+    int i = 0;
+    int is_negative = 0;
+    
+    if (num < 0) {
+        is_negative = 1;
+        num = -num;
+    }
+    
+    char temp[12];
+    while (num > 0) {
+        temp[i++] = '0' + (num % 10);
+        num /= 10;
+    }
+    
+    int j = 0;
+    if (is_negative) str[j++] = '-';
+    
+    // Reverse
+    for (int k = i - 1; k >= 0; k--) {
+        str[j++] = temp[k];
+    }
+    str[j] = '\0';
+}
 
+// Convert string to integer
+int32_t string_to_int(const char *str) {
+    int32_t result = 0;
+    int is_negative = 0;
+    int i = 0;
+    
+    if (str[0] == '-') {
+        is_negative = 1;
+        i = 1;
+    }
+    
+    while (str[i] >= '0' && str[i] <= '9') {
+        result = result * 10 + (str[i] - '0');
+        i++;
+    }
+    
+    return is_negative ? -result : result;
+}
 
 // Built-in command: cd
 void cmd_cd(struct Command *cmd) {
@@ -837,6 +907,164 @@ void cmd_cat(struct Command *cmd) {
         buffer_putchar(p[i]);
     }
 }
+
+void cmd_exec(struct Command *cmd) {
+    if (cmd->argc < 2) {
+        buffer_puts("exec: missing operand\n");
+        buffer_puts("Usage: exec <program_name>\n");
+        return;
+    }
+
+    char *program_name = cmd->args[1];
+    
+    if (!validate_filename(program_name)) {
+        return;
+    }
+    
+    uint8_t file_type;
+    uint32_t file_inode = find_entry_in_dir(cwd_inode, program_name, &file_type);
+    
+    if (file_inode == 0) {
+        buffer_puts("exec: ");
+        buffer_puts(program_name);
+        buffer_puts(": file not found\n");
+        return;
+    }
+    
+    if (file_type != EXT2_FT_REG_FILE) {
+        buffer_puts("exec: ");
+        buffer_puts(program_name);
+        buffer_puts(": not a regular file\n");
+        return;
+    }
+    
+    struct EXT2DriverRequest req;
+    req.parent_inode = cwd_inode;
+    req.buffer_size = 0; // Kernel will handle loading
+    
+    int name_len = 0;
+    while (program_name[name_len] != '\0' && name_len < 255) {
+        req.name[name_len] = program_name[name_len];
+        name_len++;
+    }
+    req.name[name_len] = '\0';
+    req.name_len = name_len;
+    
+    int32_t result = sys_create_process(&req);
+    
+    switch (result) {
+        case 0: // PROCESS_CREATE_SUCCESS
+            buffer_puts("Process '");
+            buffer_puts(program_name);
+            buffer_puts("' created successfully\n");
+            break;
+        case 1: // PROCESS_CREATE_FAIL_MAX_PROCESS_EXCEEDED
+            buffer_puts("exec: maximum process count exceeded\n");
+            break;
+        case 2: // PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT
+            buffer_puts("exec: invalid entrypoint (not a valid executable)\n");
+            break;
+        case 3: // PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY
+            buffer_puts("exec: not enough memory\n");
+            break;
+        case 4: // PROCESS_CREATE_FAIL_FS_READ_FAILURE
+            buffer_puts("exec: failed to read file from filesystem\n");
+            break;
+        default:
+            buffer_puts("exec: unknown error (code ");
+            buffer_put_uint_dec((uint32_t)result);
+            buffer_puts(")\n");
+    }
+}
+
+void cmd_ps(struct Command *cmd) {
+    (void)cmd; // Unused parameter
+    
+    struct ProcessControlBlock process_buffer[16]; // PROCESS_COUNT_MAX = 16
+    int process_count = 0;
+    
+    sys_get_info_process(process_buffer, &process_count);
+    
+    if (process_count == 0) {
+        buffer_puts("No active processes\n");
+        return;
+    }
+    
+    buffer_puts("PID  STATE   NAME\n");
+    buffer_puts("---  ------  --------\n");
+    
+    for (int i = 0; i < process_count; i++) {
+        char pid_str[12];
+        int_to_string((int32_t)process_buffer[i].metadata.pid, pid_str);
+        
+        int pid_len = strlenCustom(pid_str);
+        for (int j = 0; j < 3 - pid_len; j++) {
+            buffer_putchar(' ');
+        }
+        buffer_puts(pid_str);
+        buffer_puts("  ");
+        
+        const char *state_str;
+        switch (process_buffer[i].metadata.cur_state) {
+            case 0: state_str = "READY "; break;  // READY
+            case 1: state_str = "RUN   "; break;  // RUNNING
+            case 2: state_str = "BLOCK "; break;  // BLOCKED
+            default: state_str = "???   "; break;
+        }
+        buffer_puts((char*)state_str);
+        buffer_puts("  ");
+        
+        for (int j = 0; j < 8 && process_buffer[i].metadata.name[j] != '\0'; j++) {
+            buffer_putchar(process_buffer[i].metadata.name[j]);
+        }
+        
+        buffer_putchar('\n');
+    }
+}
+
+void cmd_kill(struct Command *cmd) {
+    if (cmd->argc < 2) {
+        buffer_puts("kill: missing operand\n");
+        buffer_puts("Usage: kill <pid>\n");
+        return;
+    }
+    
+    char *pid_str = cmd->args[1];
+    
+    int i = 0;
+    if (pid_str[0] == '-') i = 1; // Allow negative (though PID shouldn't be)
+    
+    bool is_valid = true;
+    while (pid_str[i] != '\0') {
+        if (pid_str[i] < '0' || pid_str[i] > '9') {
+            is_valid = false;
+            break;
+        }
+        i++;
+    }
+    
+    if (!is_valid || pid_str[0] == '\0') {
+        buffer_puts("kill: invalid PID '");
+        buffer_puts(pid_str);
+        buffer_puts("'\n");
+        return;
+    }
+    
+    uint32_t pid = (uint32_t)string_to_int(pid_str);
+    
+    int32_t result = sys_process_destroy(pid);
+    
+    if (result == 1) {
+        buffer_puts("Process ");
+        buffer_puts(pid_str);
+        buffer_puts(" terminated successfully\n");
+    } else {
+        buffer_puts("kill: failed to terminate process ");
+        buffer_puts(pid_str);
+        buffer_puts(" (process not found or cannot be killed)\n");
+    }
+}
+
 
 // Built-in command: cp
 bool cp_file_in_dir(uint32_t src_parent, const char *src_name, uint32_t dst_parent, const char *dst_name) {
@@ -2016,6 +2244,13 @@ void execute_command(struct Command *cmd, const char *input) {
         cmd_grep(cmd, input);
     } else if (strcmp(name, "clear") == 0) {
         cmd_clear(cmd);
+    } 
+    else if (strcmp(name, "exec") == 0) {
+        cmd_exec(cmd);
+    } else if (strcmp(name, "ps") == 0) {
+        cmd_ps(cmd);
+    } else if (strcmp(name, "kill") == 0) {
+        cmd_kill(cmd);
     } else if (strcmp(name, "help") == 0) {
         buffer_puts("Available commands:\n");
         buffer_puts("  cd <dir>             - Change directory\n");
@@ -2029,6 +2264,9 @@ void execute_command(struct Command *cmd, const char *input) {
         buffer_puts("  mv <src> <dst>       - Move/rename file\n");
         buffer_puts("  find <name>          - Find file/directory\n");
         buffer_puts("  grep <pattern>       - Search for pattern\n");
+        buffer_puts("  exec <program>       - Execute a program\n");
+        buffer_puts("  ps                   - List running processes\n");
+        buffer_puts("  kill <pid>           - Terminate a process\n");
         buffer_puts("  clear                - Clear screen\n");
         buffer_puts("  help                 - Show this help\n");
     } else {

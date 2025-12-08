@@ -8,7 +8,13 @@
 #include "header/stdlib/string.h"
 #include "header/kernel-entrypoint.h"
 #include "header/text/framebuffer.h"
+#include "header/process/process.h"
+#include "header/scheduler/scheduler.h"
 #include <stdint.h>
+
+extern void scheduler_save_context_to_current_running_pcb(struct Context ctx);
+extern __attribute__((noreturn)) void scheduler_switch_to_next_process(void);
+extern struct ProcessControlBlock* process_get_current_running_pcb_pointer(void);
 
 /* TSS instance (as in book) */
 struct TSSEntry _interrupt_tss_entry = {
@@ -61,6 +67,19 @@ void activate_keyboard_interrupt(void) {
     mask &= ~(1 << IRQ_KEYBOARD);
     out(PIC1_DATA, mask);
 }
+
+void activate_timer_interrupt(void) {
+    __asm__ volatile("cli");
+    // Setup how often PIT fire
+    uint32_t pit_timer_counter_to_fire = PIT_TIMER_COUNTER;
+    out(PIT_COMMAND_REGISTER_PIO, PIT_COMMAND_VALUE);
+    out(PIT_CHANNEL_0_DATA_PIO, (uint8_t) (pit_timer_counter_to_fire & 0xFF));
+    out(PIT_CHANNEL_0_DATA_PIO, (uint8_t) ((pit_timer_counter_to_fire >> 8) & 0xFF));
+
+    // Activate the interrupt
+    out(PIC1_DATA, in(PIC1_DATA) & ~(1 << IRQ_TIMER));
+}
+
 
 /* Initialize TSS fields (esp0/ss0 and iomap) */
 void initialize_tss(void) {
@@ -155,7 +174,40 @@ void syscall(struct InterruptFrame frame) {
             framebuffer_clear();
             framebuffer_set_cursor(0, 0);
             break;
-    }
+        case 10: // EXIT
+            struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
+            if(cur != NULL){
+                uint32_t pid = cur->metadata.pid;
+                bool success = process_destroy(pid);
+                if(success){
+                    scheduler_switch_to_next_process();
+                }
+            }
+            // Error Handling atau tidak ada proses, halt
+            for(;;) __asm__("hlt");
+            break;
+        case 11: //Process_create
+            struct EXT2DriverRequest req;
+            memcpy(&req, (void*)frame.cpu.general.ebx, sizeof(struct EXT2DriverRequest));
+            int32_t result = process_create_user_process(req);
+            if(frame.cpu.general.ecx){
+                *((int32_t*)frame.cpu.general.ecx) = result;
+            }
+            break;
+        case 12: //terminasi proses berdasarkan PID Process_destroy
+            uint32_t pid = frame.cpu.general.ebx;
+            bool success = process_destroy(pid);
+            if(frame.cpu.general.ecx){
+                *((int32_t*)frame.cpu.general.ecx) = success ? 1 : 0;
+            }
+            break;
+        case 13: // informasi pada sistem Process_get_info
+            struct ProcessControlBlock *buffer = (struct ProcessControlBlock*) frame.cpu.general.ebx;
+            int *count = (int*) frame.cpu.general.ecx;
+            if(!buffer || !count)  break;
+            getActivePCB(buffer, count);
+            break;            
+    }   
 }
 
 /* Main interrupt handler (book style: pass by value) */
@@ -163,6 +215,38 @@ void main_interrupt_handler(struct InterruptFrame frame) {
     uint32_t intno = frame.int_number;
     
     switch (intno) {
+        case PIC1_OFFSET + IRQ_TIMER: {
+            /* Build Context from frame */
+            struct Context ctx;
+            ctx.cpu = frame.cpu;
+            ctx.eip = frame.int_stack.eip;
+            ctx.eflags = frame.int_stack.eflags;
+
+            // /* page_directory_virtual_addr diambil dari PCB yang sedang berjalan */
+            struct ProcessControlBlock *cur = process_get_current_running_pcb_pointer();
+            if (cur != NULL) {
+                ctx.page_directory_virtual_addr = cur->context.page_directory_virtual_addr;
+
+            } else {
+                ctx.page_directory_virtual_addr = paging_get_current_page_directory_addr();
+            }
+
+            // /* Save context */
+            scheduler_save_context_to_current_running_pcb(ctx);
+
+            /* ACK PIC (segera) */
+            pic_ack(IRQ_TIMER);
+            
+            // puts("TIMER: about to call scheduler_switch\n", 38, 0x0E); ini debug
+
+            /* Schedule next process (does not return) */
+            scheduler_switch_to_next_process();
+
+            // puts("TIMER: returned from scheduler_switch (!!)\n", 41, 0x0C); ini debug
+
+            break; /* unreachable, but keeps compiler happy */
+        }
+
         case PIC1_OFFSET + IRQ_KEYBOARD:
             keyboard_isr();
             pic_ack(IRQ_KEYBOARD);
