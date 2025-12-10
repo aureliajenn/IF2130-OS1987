@@ -109,12 +109,16 @@ snake:
 	@size --target=binary $(OUTPUT_FOLDER)/snake
 	@rm -f *.o
 
-bad_apple: bad_apple.o
-	$(LD) $(LDFLAGS) -T $(LINKER_SCRIPT) $(CUSTOM_OBJS) bad_apple.o -o bad_apple
-	size bad_apple
-
-bad_apple.o: bad_apple.c
-	$(CC) $(CFLAGS) -c bad_apple.c -o bad_apple.o
+user-clock:
+	@echo "Building user clock..."
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/user-clock.c -o clock.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		crt0.o clock.o -o $(OUTPUT_FOLDER)/clock
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=elf32-i386 \
+		crt0.o clock.o -o $(OUTPUT_FOLDER)/clock_elf
+	@size --target=binary $(OUTPUT_FOLDER)/clock
+	@rm -f *.o
 
 insert-hello: inserter hello-world
 	@echo Inserting hello into root directory...
@@ -126,83 +130,40 @@ insert-snake: inserter snake
 	@cd $(OUTPUT_FOLDER); ./inserter snake 2 $(DISK_NAME).bin
 	@echo Snake insertion complete...
 
-insert-all: insert-shell insert-hello insert-snake
-	@echo All programs inserted successfully!
+insert-clock: inserter user-clock
+	@echo "Inserting clock into disk..."
+	@cd $(OUTPUT_FOLDER); ./inserter clock 2 $(DISK_NAME).bin
+	@echo "✓ Clock inserted"
 
-# ===== Bad Apple Video Setup =====
+# Generate bad_apple_data.h from bad_apple.txt
+bad-apple-header:
+	@echo "Generating bad_apple_data.h from bad_apple.txt..."
+	@python3 src/txt_to_header.py src/bad_apple_short.txt src/bad_apple_data.h
+	@echo "✓ Header generated"
 
-# Compile bad_apple program
-USER_PROG_DIR = bin/user
-BAD_APPLE_SRC = src/bad_apple.c
-BAD_APPLE_BIN = $(USER_PROG_DIR)/bad_apple
+# Compile bad_apple user program
+bad-apple: bad-apple-header
+	@echo "Building Bad Apple player..."
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/bad_apple.c -o bad_apple.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		crt0.o bad_apple.o -o $(OUTPUT_FOLDER)/badapple
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=elf32-i386 \
+		crt0.o bad_apple.o -o $(OUTPUT_FOLDER)/badapple_elf
+	@echo "Linking bad_apple object files..."
+	@size --target=binary $(OUTPUT_FOLDER)/badapple
+	@rm -f *.o
+	@echo "✓ Bad Apple compiled"
 
-# Compile bad_apple as user program
-$(BAD_APPLE_BIN): $(BAD_APPLE_SRC)
-	@mkdir -p $(USER_PROG_DIR)
-	@echo "Compiling Bad Apple player..."
-	$(CC) $(CFLAGS) -fno-pie -static -m32 -nostdlib -fno-builtin \
-		-nostartfiles -T src/linker.ld $(BAD_APPLE_SRC) -o $(BAD_APPLE_BIN)
-	@echo "Bad Apple compiled successfully!"
+# Insert bad_apple to disk
+insert-badapple: inserter bad-apple
+	@echo "Inserting badapple into disk..."
+	@cd $(OUTPUT_FOLDER); ./inserter badapple 2 $(DISK_NAME).bin
+	@echo "✓ Bad Apple inserted"
 
-# Insert bad_apple.txt to filesystem (assuming inserter tool exists)
-# Format: inserter <src_file> <inode_parent> <dest_name> <disk_image>
-DISK_IMAGE ?= storage.bin
+# Update insert-all to include badapple
+insert-all: insert-shell insert-hello insert-snake insert-clock insert-badapple
+	@echo "All programs inserted successfully!"
 
-insert-badapple-txt:
-	@echo "Inserting bad_apple.txt to filesystem..."
-	@if [ ! -f "bad_apple.txt" ]; then \
-		echo "ERROR: bad_apple.txt not found!"; \
-		echo "Please run: python src/convert_bad_apple.py <video> bad_apple.txt 60 20 12 20"; \
-		exit 1; \
-	fi
-	@if [ ! -f "$(DISK_IMAGE)" ]; then \
-		echo "ERROR: Disk image $(DISK_IMAGE) not found!"; \
-		echo "Please create disk image first with: make disk"; \
-		exit 1; \
-	fi
-	@if [ -f "bin/inserter" ]; then \
-		./bin/inserter bad_apple.txt 2 bad_apple.txt $(DISK_IMAGE); \
-	elif [ -f "src/tools/inserter" ]; then \
-		./src/tools/inserter bad_apple.txt 2 bad_apple.txt $(DISK_IMAGE); \
-	elif [ -f "inserter" ]; then \
-		./inserter bad_apple.txt 2 bad_apple.txt $(DISK_IMAGE); \
-	else \
-		echo "ERROR: inserter tool not found!"; \
-		echo "Please compile inserter first with: make inserter"; \
-		exit 1; \
-	fi
-
-# Insert bad_apple binary to filesystem
-# Format: inserter <src_file> <inode_parent> <dest_name> <disk_image>
-insert-badapple-bin: $(BAD_APPLE_BIN)
-	@echo "Inserting bad_apple binary to filesystem..."
-	@if [ ! -f "$(DISK_IMAGE)" ]; then \
-		echo "ERROR: Disk image $(DISK_IMAGE) not found!"; \
-		exit 1; \
-	fi
-	@if [ -f "bin/inserter" ]; then \
-		./bin/inserter $(BAD_APPLE_BIN) 2 bad_apple $(DISK_IMAGE); \
-	elif [ -f "src/tools/inserter" ]; then \
-		./src/tools/inserter $(BAD_APPLE_BIN) 2 bad_apple $(DISK_IMAGE); \
-	elif [ -f "inserter" ]; then \
-		./inserter $(BAD_APPLE_BIN) 2 bad_apple $(DISK_IMAGE); \
-	else \
-		echo "ERROR: inserter tool not found!"; \
-		exit 1; \
-	fi
-
-# Complete bad apple setup (compile + insert)
-setup-badapple: $(BAD_APPLE_BIN) insert-badapple-txt insert-badapple-bin
-	@echo ""
-	@echo "=========================================="
-	@echo "  Bad Apple Setup Complete!"
-	@echo "=========================================="
-	@echo "Run your OS and type 'badapple' to play"
-	@echo ""
-
-# Clean bad apple files
-clean-badapple:
-	@rm -f $(BAD_APPLE_BIN)
-	@echo "Bad Apple files cleaned"
-
-.PHONY: insert-badapple-txt insert-badapple-bin setup-badapple clean-badapple
+# Full build with bad apple
+full-build: clean disk iso insert-all

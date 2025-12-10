@@ -1,21 +1,37 @@
+// src/bad_apple.c - Bad Apple ASCII Video Player
+// Runs as foreground process, supports Ctrl+C/ESC to stop
+
 #include <stdint.h>
 #include <stdbool.h>
 
-#define MAX_FRAME_SIZE 2048
-#define TARGET_FPS 12
-#define FRAME_DELAY_MS (1000 / TARGET_FPS)
+// Define NULL if not defined
+#ifndef NULL
+#define NULL ((void*)0)
+#endif
 
+#define TARGET_FPS 15
+#define FRAME_WIDTH 60
+#define FRAME_HEIGHT 20
+
+// ============================================================
 // Syscall wrappers
+// ============================================================
+
 void do_syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    __asm__ volatile("mov %0, %%ebx" : : "r"(ebx));
-    __asm__ volatile("mov %0, %%ecx" : : "r"(ecx));
-    __asm__ volatile("mov %0, %%edx" : : "r"(edx));
-    __asm__ volatile("mov %0, %%eax" : : "r"(eax));
-    __asm__ volatile("int $0x30");
+    __asm__ volatile(
+        "int $0x30"
+        :
+        : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx)
+        : "memory"
+    );
 }
 
 void sys_get_keyboard(char *buf) {
     do_syscall(4, (uint32_t)buf, 0, 0);
+}
+
+void sys_putchar(char c, uint32_t color) {
+    do_syscall(5, (uint32_t)c, color, 0);
 }
 
 void sys_puts(char *str, uint32_t len, uint32_t color) {
@@ -35,180 +51,266 @@ void sys_exit_process(int32_t exit_code) {
     while(1) __asm__("hlt");
 }
 
-// Simple delay function (busy wait)
-void delay_ms(uint32_t ms) {
-    volatile uint32_t count = ms * 50000;
-    while(count--) {
-        __asm__("nop");
+// ============================================================
+// Utility functions
+// ============================================================
+
+uint32_t my_strlen(const char *str) {
+    uint32_t len = 0;
+    while (str[len]) len++;
+    return len;
+}
+
+void int_to_str(uint32_t num, char *str) {
+    if (num == 0) {
+        str[0] = '0';
+        str[1] = '\0';
+        return;
+    }
+    char temp[12];
+    int i = 0;
+    while (num > 0) {
+        temp[i++] = '0' + (num % 10);
+        num /= 10;
+    }
+    int j = 0;
+    while (i > 0) {
+        str[j++] = temp[--i];
+    }
+    str[j] = '\0';
+}
+
+// Busy-wait delay (calibrate for ~15 FPS)
+void delay_frame(void) {
+    // Adjust this value for your system to get ~15 FPS
+    // Higher = slower, Lower = faster
+    volatile uint32_t count = 12500000;
+    while (count--) {
+        __asm__ volatile("nop");
     }
 }
 
-// Check if keyboard has input (non-blocking)
-bool check_keyboard_input(void) {
+// Check for Ctrl+C (ASCII 3) or ESC (ASCII 27) or 'q'
+bool check_stop_input(void) {
     char c = 0;
     sys_get_keyboard(&c);
-    return (c == 3 || c == 27); // Ctrl+C or ESC
+    return (c == 3 || c == 27 || c == 'q' || c == 'Q');
 }
 
-// Embedded Bad Apple data - PLACEHOLDER
-// You'll generate this with a script
 #include "bad_apple_data.h"
 
-// Parse and display a single frame
-void display_frame(char *frame_data, uint32_t frame_len) {
+
+const char* find_frame(uint32_t frame_num) {
+    const char *ptr = BAD_APPLE_DATA;
+    const char *end = BAD_APPLE_DATA + BAD_APPLE_SIZE;
+    uint32_t current_frame = 0;
+    
+    // Frame 0 starts at beginning
+    if (frame_num == 0) {
+        return ptr;
+    }
+    
+    // Search for frame delimiters
+    while (ptr < end - 10) {
+        // Look for "\n--FRAME--\n"
+        if (ptr[0] == '\n' && ptr[1] == '-' && ptr[2] == '-' &&
+            ptr[3] == 'F' && ptr[4] == 'R' && ptr[5] == 'A' &&
+            ptr[6] == 'M' && ptr[7] == 'E' && ptr[8] == '-' &&
+            ptr[9] == '-' && ptr[10] == '\n') {
+            
+            current_frame++;
+            if (current_frame == frame_num) {
+                return ptr + 11; // Skip past delimiter
+            }
+            ptr += 11;
+        } else {
+            ptr++;
+        }
+    }
+    
+    return 0; // Frame not found
+}
+
+// Get frame length (until next delimiter or end)
+uint32_t get_frame_length(const char *frame_start) {
+    const char *ptr = frame_start;
+    const char *end = BAD_APPLE_DATA + BAD_APPLE_SIZE;
+    
+    while (ptr < end - 10) {
+        // Check for delimiter
+        if (ptr[0] == '\n' && ptr[1] == '-' && ptr[2] == '-' &&
+            ptr[3] == 'F' && ptr[4] == 'R' && ptr[5] == 'A' &&
+            ptr[6] == 'M' && ptr[7] == 'E' && ptr[8] == '-' &&
+            ptr[9] == '-') {
+            return ptr - frame_start;
+        }
+        ptr++;
+    }
+    
+    return end - frame_start;
+}
+
+// Display a single frame efficiently
+void display_frame(const char *frame_data, uint32_t frame_len) {
+    uint32_t row = 0;
+    uint32_t col = 0;
+    
     sys_move_cursor(0, 0);
     
-    uint32_t line_count = 0;
-    
-    for (uint32_t i = 0; i < frame_len; i++) {
+    for (uint32_t i = 0; i < frame_len && row < FRAME_HEIGHT; i++) {
         char c = frame_data[i];
         
         if (c == '\n') {
-            line_count++;
-            if (line_count < 25) {
-                sys_move_cursor(line_count, 0);
+            // Clear rest of line if needed
+            while (col < FRAME_WIDTH) {
+                sys_putchar(' ', 0x0F);
+                col++;
             }
-        } else if (c != '\0') {
-            sys_puts(&frame_data[i], 1, 0x0F);
+            row++;
+            col = 0;
+            if (row < FRAME_HEIGHT) {
+                sys_move_cursor(row, 0);
+            }
+        } else if (c != '\0' && c != '\r') {
+            sys_putchar(c, 0x0F);
+            col++;
         }
+    }
+    
+    // Fill remaining rows if frame is short
+    while (row < FRAME_HEIGHT) {
+        sys_move_cursor(row, 0);
+        for (uint32_t c = 0; c < FRAME_WIDTH; c++) {
+            sys_putchar(' ', 0x0F);
+        }
+        row++;
     }
 }
 
-// Find next frame delimiter in buffer
-int32_t find_next_frame(char *buffer, uint32_t start_pos, uint32_t buffer_size, 
-                        uint32_t *frame_start, uint32_t *frame_end) {
-    char delimiter[12] = "\n--FRAME--\n";
-    uint32_t delim_len = 11;
+// Count total frames
+uint32_t count_total_frames(void) {
+    uint32_t count = 1; // At least 1 frame
+    const char *ptr = BAD_APPLE_DATA;
+    const char *end = BAD_APPLE_DATA + BAD_APPLE_SIZE;
     
-    if (start_pos == 0) {
-        *frame_start = 0;
-        
-        for (uint32_t i = 0; i < buffer_size - delim_len; i++) {
-            bool match = true;
-            for (uint32_t j = 0; j < delim_len; j++) {
-                if (buffer[i + j] != delimiter[j]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                *frame_end = i;
-                return 0;
-            }
-        }
-        *frame_end = buffer_size;
-        return 0;
-    }
-    
-    *frame_start = start_pos + delim_len;
-    
-    if (*frame_start >= buffer_size) {
-        return -1;
-    }
-    
-    for (uint32_t i = *frame_start; i < buffer_size - delim_len; i++) {
-        bool match = true;
-        for (uint32_t j = 0; j < delim_len; j++) {
-            if (buffer[i + j] != delimiter[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            *frame_end = i;
-            return 0;
+    while (ptr < end - 10) {
+        if (ptr[0] == '\n' && ptr[1] == '-' && ptr[2] == '-' &&
+            ptr[3] == 'F' && ptr[4] == 'R' && ptr[5] == 'A' &&
+            ptr[6] == 'M' && ptr[7] == 'E' && ptr[8] == '-' &&
+            ptr[9] == '-' && ptr[10] == '\n') {
+            count++;
+            ptr += 11;
+        } else {
+            ptr++;
         }
     }
     
-    *frame_end = buffer_size;
-    return 0;
+    return count;
 }
 
 int main(void) {
-    static char msg1[] = "Bad Apple - Embedded Version\n";
-    static char msg2[] = "Press Ctrl+C or ESC to stop\n\n";
-    static char msg3[] = "Bad Apple finished!\n";
-    static char msg4[] = "Playback stopped by user\n";
-    static char msg5[] = "Frames displayed: ";
-    static char msg6[] = "\n\nPress any key to exit...\n";
+    char msg_title[] = "=== BAD APPLE!! ===";
+    char msg_info[] = "Press Ctrl+C, ESC, or Q to stop";
+    char msg_loading[] = "Loading frames...";
+    char msg_playing[] = "Playing at ~15 FPS";
+    char msg_done[] = "Playback complete!";
+    char msg_stopped[] = "Stopped by user";
+    char msg_frames[] = "Frames played: ";
+    char msg_total[] = " / ";
+    char msg_exit[] = "\n\nPress any key to exit...";
+    
+    // Show title screen
+    sys_clear_screen();
+    sys_move_cursor(8, 20);
+    sys_puts(msg_title, my_strlen(msg_title), 0x0E);
+    
+    sys_move_cursor(10, 14);
+    sys_puts(msg_info, my_strlen(msg_info), 0x07);
+    
+    sys_move_cursor(12, 21);
+    sys_puts(msg_loading, my_strlen(msg_loading), 0x0A);
+    
+    // Count frames
+    uint32_t total_frames = count_total_frames();
+    
+    sys_move_cursor(13, 20);
+    sys_puts(msg_playing, my_strlen(msg_playing), 0x0B);
+    
+    // Wait a moment
+    for (volatile uint32_t i = 0; i < 30000000; i++);
     
     sys_clear_screen();
-    sys_move_cursor(0, 0);
     
-    sys_puts(msg1, 30, 0x0E);
-    sys_puts(msg2, 30, 0x07);
+    // Main playback loop
+    uint32_t frame_num = 0;
+    bool stopped = false;
     
-    delay_ms(1000);
-    sys_clear_screen();
-    
-    // Use embedded data
-    char *video_buffer = BAD_APPLE_DATA;
-    uint32_t file_size = BAD_APPLE_SIZE;
-    
-    // Play video
-    uint32_t current_pos = 0;
-    uint32_t frame_count = 0;
-    bool playing = true;
-    
-    while (playing && current_pos < file_size) {
-        uint32_t frame_start, frame_end;
-        
-        if (find_next_frame(video_buffer, current_pos, file_size, &frame_start, &frame_end) != 0) {
+    while (frame_num < total_frames) {
+        // Check for stop input
+        if (check_stop_input()) {
+            stopped = true;
             break;
         }
         
-        if (check_keyboard_input()) {
-            playing = false;
+        // Find and display frame
+        const char *frame = find_frame(frame_num);
+        if (frame == 0) {
             break;
         }
         
-        uint32_t frame_len = frame_end - frame_start;
-        if (frame_len > 0 && frame_len < MAX_FRAME_SIZE) {
-            display_frame(&video_buffer[frame_start], frame_len);
-            frame_count++;
-        }
+        uint32_t frame_len = get_frame_length(frame);
+        display_frame(frame, frame_len);
         
-        current_pos = frame_end;
-        delay_ms(FRAME_DELAY_MS);
+        // Show frame counter in corner
+        sys_move_cursor(FRAME_HEIGHT, 0);
+        char num_str[12];
+        int_to_str(frame_num + 1, num_str);
+        sys_puts(num_str, my_strlen(num_str), 0x08);
+        sys_putchar('/', 0x08);
+        int_to_str(total_frames, num_str);
+        sys_puts(num_str, my_strlen(num_str), 0x08);
+        sys_puts("   ", 3, 0x08);
+        
+        frame_num++;
+        
+        // Frame delay for ~15 FPS
+        delay_frame();
     }
     
+    // Show end screen
     sys_clear_screen();
-    sys_move_cursor(0, 0);
+    sys_move_cursor(8, 20);
     
-    if (playing) {
-        sys_puts(msg3, 20, 0x0A);
+    if (stopped) {
+        sys_puts(msg_stopped, my_strlen(msg_stopped), 0x0E);
     } else {
-        sys_puts(msg4, 25, 0x0E);
+        sys_puts(msg_done, my_strlen(msg_done), 0x0A);
     }
     
-    sys_puts(msg5, 18, 0x0F);
+    sys_move_cursor(10, 15);
+    sys_puts(msg_frames, my_strlen(msg_frames), 0x0F);
     
-    // Number to string
     char num_str[12];
-    uint32_t temp = frame_count;
-    int pos = 0;
+    int_to_str(frame_num, num_str);
+    sys_puts(num_str, my_strlen(num_str), 0x0F);
     
-    if (temp == 0) {
-        num_str[pos++] = '0';
-    } else {
-        char rev[12];
-        int rev_pos = 0;
-        while (temp > 0) {
-            rev[rev_pos++] = '0' + (temp % 10);
-            temp /= 10;
-        }
-        for (int i = rev_pos - 1; i >= 0; i--) {
-            num_str[pos++] = rev[i];
-        }
+    sys_puts(msg_total, my_strlen(msg_total), 0x0F);
+    
+    int_to_str(total_frames, num_str);
+    sys_puts(num_str, my_strlen(num_str), 0x0F);
+    
+    sys_move_cursor(12, 12);
+    sys_puts(msg_exit, my_strlen(msg_exit), 0x07);
+    
+    // Wait for key
+    char c = 0;
+    while (c == 0) {
+        sys_get_keyboard(&c);
+        for (volatile uint32_t i = 0; i < 100000; i++);
     }
-    num_str[pos] = '\0';
     
-    sys_puts(num_str, pos, 0x0F);
-    sys_puts(msg6, 26, 0x0F);
-    
-    char c;
-    sys_get_keyboard(&c);
-    
+    sys_clear_screen();
     sys_exit_process(0);
+    
     return 0;
 }

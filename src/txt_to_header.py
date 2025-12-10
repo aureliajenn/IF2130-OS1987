@@ -1,56 +1,70 @@
 #!/usr/bin/env python3
 """
-Convert bad_apple.txt to C header file with embedded data
+Convert bad_apple.txt to bad_apple_data.h
+Embeds all frame data as a single C string constant safely.
 """
 
 import sys
 
-def txt_to_c_header(input_file, output_file):
-    print(f"Reading {input_file}...")
-    
-    with open(input_file, 'r', encoding='utf-8') as f:
+def convert_to_header(input_file, output_file):
+    with open(input_file, 'r') as f:
         content = f.read()
     
-    # Calculate size
-    size = len(content)
-    print(f"File size: {size} bytes ({size/1024:.2f} KB)")
-    
-    # Start writing header
-    with open(output_file, 'w', encoding='utf-8') as out:
-        out.write("// Auto-generated Bad Apple data\n")
-        out.write("// DO NOT EDIT MANUALLY\n\n")
-        out.write("#ifndef BAD_APPLE_DATA_H\n")
-        out.write("#define BAD_APPLE_DATA_H\n\n")
+    with open(output_file, 'w') as f:
+        f.write("// Auto-generated Bad Apple data\n")
+        f.write("// DO NOT EDIT - Generated from bad_apple.txt\n\n")
+        f.write("#ifndef BAD_APPLE_DATA_H\n")
+        f.write("#define BAD_APPLE_DATA_H\n\n")
         
-        # Write size constant
-        out.write(f"#define BAD_APPLE_SIZE {size}\n\n")
+        # Simpan ukuran asli data
+        f.write(f"#define BAD_APPLE_SIZE {len(content)}\n\n")
+        f.write("static const char BAD_APPLE_DATA[] = \n")
         
-        # Write data array
-        out.write("static char BAD_APPLE_DATA[] = {\n")
+        # Buffer untuk baris saat ini
+        current_line = ""
+        line_limit = 4000  # Batas aman karakter per baris C
         
-        # Convert to byte array (max 16 bytes per line)
-        for i in range(0, len(content), 16):
-            chunk = content[i:i+16]
-            byte_str = ", ".join(f"0x{ord(c):02x}" for c in chunk)
-            out.write(f"    {byte_str},\n")
+        for char in content:
+            # Tentukan bentuk escape dari karakter ini
+            escaped_char = ""
+            if char == '\\':
+                escaped_char = '\\\\'
+            elif char == '"':
+                escaped_char = '\\"'
+            elif char == '\n':
+                escaped_char = '\\n'
+            elif char == '\r':
+                escaped_char = '\\r'
+            elif char == '\t':
+                escaped_char = '\\t'
+            elif 32 <= ord(char) < 127:
+                escaped_char = char
+            else:
+                escaped_char = f'\\x{ord(char):02x}'
             
-            if (i // 16 + 1) % 100 == 0:
-                print(f"  Progress: {i}/{size} bytes ({100*i/size:.1f}%)")
-        
-        # Add null terminator
-        out.write("    0x00\n")
-        out.write("};\n\n")
-        out.write("#endif // BAD_APPLE_DATA_H\n")
+            # Cek apakah menambah karakter ini akan melebihi batas baris
+            if len(current_line) + len(escaped_char) > line_limit:
+                # Tulis baris yang sudah penuh ke file
+                f.write(f'    "{current_line}"\n')
+                current_line = ""
+            
+            # Tambahkan ke buffer
+            current_line += escaped_char
+            
+        # Tulis sisa buffer terakhir
+        if current_line:
+            f.write(f'    "{current_line}";\n')
+        else:
+            f.write('    "";\n') # Handle edge case empty file
+            
+        f.write("\n#endif // BAD_APPLE_DATA_H\n")
     
     print(f"Generated {output_file}")
-    print(f"Total bytes: {size}")
+    print(f"  Total size: {len(content)} bytes")
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: python txt_to_header.py <bad_apple.txt> [output.h]")
+    if len(sys.argv) < 3:
+        print("Usage: python generate.py <input.txt> <output.h>")
         sys.exit(1)
     
-    input_file = sys.argv[1]
-    output_file = sys.argv[2] if len(sys.argv) > 2 else "bad_apple_data.h"
-    
-    txt_to_c_header(input_file, output_file)
+    convert_to_header(sys.argv[1], sys.argv[2])
