@@ -322,26 +322,17 @@ uint32_t allocate_block(){
                     if (block_num < 4) {
                         continue;
                     }
-                    // Better: skip ALL metadata blocks
-					uint32_t metadata_end = 4 + 2 + INODES_TABLE_BLOCK_COUNT;
-					if (bgd == 0 && block_num < metadata_end) {
-						continue;
-					}
+                    // CRITICAL FIX: skip ALL metadata blocks INCLUDING root directory block
+                    // metadata_end = 4 (boot+reserved+sb+bgdt) + 2 (bitmaps) + INODES_TABLE_BLOCK_COUNT + 1 (root dir)
+                    uint32_t metadata_end = 4 + 2 + INODES_TABLE_BLOCK_COUNT + 1;
+                    if (bgd == 0 && block_num < metadata_end) {
+                        continue;
+                    }
                     bm_entry |= (0x1 << bit);
                     bitmap.buf[entry] = bm_entry;
                     write_blocks(&bitmap, ext2_bgdt.table[bgd].bg_block_bitmap, 1);
                     ext2_bgdt.table[bgd].bg_free_blocks_count--;
                     ext2_sb.s_free_blocks_count--;
-                    
-                    if (bgd == 0 && entry == 0) {
-                        puts("Allocated block ", 16, 0x0A);
-                        if (block_num < 1000) {
-                            if (block_num >= 100) putchar('0' + (block_num/100), 0x0A);
-                            if (block_num >= 10) putchar('0' + ((block_num/10)%10), 0x0A);
-                            putchar('0' + (block_num%10), 0x0A);
-                        }
-                        puts("\n", 1, 0x0A);
-                    }
                     
                     return block_num;
                 }
@@ -1489,6 +1480,16 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_b
 	uint32_t fit_len = 0;
 	uint32_t group_start = prefered_bgd * BLOCKS_PER_GROUP;
 	uint32_t abs_block = group_start;
+	
+	// CRITICAL FIX: Calculate metadata end for this group
+	// For group 0: blocks 0-22 are reserved (boot, reserved, sb, bgdt, bitmaps, inode table, root dir)
+	// metadata_end = 4 + 2 + INODES_TABLE_BLOCK_COUNT + 1 = 23 (so block 22 is protected)
+	uint32_t metadata_end_in_group;
+	if (prefered_bgd == 0) {
+		metadata_end_in_group = 4 + 2 + INODES_TABLE_BLOCK_COUNT + 1;
+	} else {
+		metadata_end_in_group = 2 + INODES_TABLE_BLOCK_COUNT;
+	}
 
 	for (uint32_t i = 0; i < BLOCKS_PER_GROUP/8; i++) {
 		
@@ -1499,15 +1500,22 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_b
 			uint32_t block_in_group = i*8 + bit;
 			abs_block = group_start + block_in_group;
 			
+			// CRITICAL FIX: Skip metadata blocks including root directory!
+			if (block_in_group < metadata_end_in_group) {
+				b_start = 0;
+				fit_len = 0;
+				continue;
+			}
+			
 			if (((byte >> bit) & 1) == 0) {
-				if (b_start <= 0) {
+				if (b_start == 0) {
 					b_start = abs_block;
 					fit_len = 1;
 				} 
 				else {
 					fit_len++;
 				}
-				if (fit_len == n_blocks) {
+				if (fit_len >= n_blocks) {
 					break;
 				}
 			}
@@ -1515,7 +1523,10 @@ void allocate_node_blocks(void *ptr, struct EXT2Inode *node, uint32_t prefered_b
 				b_start = 0;
 				fit_len = 0;
 			}
-		}	
+		}
+		if (fit_len >= n_blocks) {
+			break;
+		}
 	}
 
 	// allocate data blocks

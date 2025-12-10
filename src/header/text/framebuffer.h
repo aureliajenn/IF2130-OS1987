@@ -10,6 +10,7 @@
 #define CURSOR_PORT_DATA   0x03D5
 #define FRAMEBUFFER_HEIGHT 25
 #define FRAMEBUFFER_WIDTH 80
+#define SHELL_HEIGHT (FRAMEBUFFER_HEIGHT - 1)
 
 /**
  * Terminal framebuffer

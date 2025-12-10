@@ -48,4 +48,5 @@ void cmos_get_time(uint8_t *hours, uint8_t *minutes, uint8_t *seconds) {
     if (!(status_b & CMOS_STATUS_B_24HOUR) && (*hours & 0x80)) {
         *hours = ((*hours & 0x7F) + 12) % 24;
     }
+    *hours = (*hours + 7)%24;
 }

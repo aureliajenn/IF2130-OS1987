@@ -5,16 +5,16 @@
 #define HEIGHT 20
 #define MAX_SNAKE_LENGTH 200
 
-// Syscall wrapper
 void do_syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
-    __asm__ volatile("mov %0, %%ebx" : : "r"(ebx));
-    __asm__ volatile("mov %0, %%ecx" : : "r"(ecx));
-    __asm__ volatile("mov %0, %%edx" : : "r"(edx));
-    __asm__ volatile("mov %0, %%eax" : : "r"(eax));
-    __asm__ volatile("int $0x30");
+    __asm__ volatile(
+        "int $0x30"
+        :
+        : "a"(eax), "b"(ebx), "c"(ecx), "d"(edx)
+        : "memory"
+    );
 }
 
-void sys_clear_screen() {
+void sys_clear_screen(void) {
     do_syscall(9, 0, 0, 0);
 }
 
@@ -66,11 +66,15 @@ void int_to_str(uint32_t num, char *str) {
     str[j] = '\0';
 }
 
-uint32_t seed = 12345;
+static uint32_t rand_seed = 12345;
 
-uint32_t rand() {
-    seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF;
-    return seed;
+uint32_t rand(void) {
+    rand_seed = (rand_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return rand_seed;
+}
+
+void srand(uint32_t seed) {
+    rand_seed = seed;
 }
 
 typedef struct {
@@ -81,11 +85,28 @@ typedef struct {
 Point snake[MAX_SNAKE_LENGTH];
 int snake_length;
 Point food;
-int dx, dy;
+int dx, dy;          
 int score;
 bool game_over;
+bool game_quit;      // User pressed Q
 
-void init_game() {
+void spawn_food(void) {
+    bool valid_pos = false;
+    while (!valid_pos) {
+        food.x = rand() % WIDTH;
+        food.y = rand() % HEIGHT;
+        
+        valid_pos = true;
+        for (int i = 0; i < snake_length; i++) {
+            if (food.x == snake[i].x && food.y == snake[i].y) {
+                valid_pos = false;
+                break;
+            }
+        }
+    }
+}
+
+void init_game(void) {
     snake_length = 3;
     snake[0].x = WIDTH / 2;
     snake[0].y = HEIGHT / 2;
@@ -98,12 +119,11 @@ void init_game() {
     dy = 0;
     score = 0;
     game_over = false;
-    
-    food.x = rand() % WIDTH;
-    food.y = rand() % HEIGHT;
+    game_quit = false;
+    spawn_food();
 }
 
-void draw_border() {
+void draw_border(void) {
     sys_move_cursor(0, 0);
     for (int x = 0; x <= WIDTH + 1; x++) {
         sys_putchar('#', 0x08);
@@ -122,9 +142,13 @@ void draw_border() {
     }
 }
 
-void draw_game() {
-    sys_clear_screen();
-    draw_border();
+void draw_game(void) {
+    for (int y = 1; y <= HEIGHT; y++) {
+        sys_move_cursor(y, 1);
+        for (int x = 0; x < WIDTH; x++) {
+            sys_putchar(' ', 0x00);
+        }
+    }
     
     for (int i = 0; i < snake_length; i++) {
         sys_move_cursor(snake[i].y + 1, snake[i].x + 1);
@@ -139,18 +163,51 @@ void draw_game() {
     sys_putchar('*', 0x0C);
     
     sys_move_cursor(HEIGHT + 2, 0);
-    char score_text[] = "Score: ";
-    sys_puts(score_text, strlen(score_text), 0x0F);
+    char score_label[] = "Score: ";
+    sys_puts(score_label, strlen(score_label), 0x0F);
+    
     char score_str[12];
     int_to_str(score, score_str);
     sys_puts(score_str, strlen(score_str), 0x0E);
     
+    sys_puts("    ", 4, 0x00);
+    
     sys_move_cursor(HEIGHT + 3, 0);
-    char controls[] = "Controls: W=Up A=Left S=Down D=Right Q=Quit";
+    char controls[] = "WASD=Move  Q=Quit";
     sys_puts(controls, strlen(controls), 0x07);
 }
 
-void update_game() {
+void process_input(void) {
+    char input = 0;
+    sys_get_keyboard(&input);
+    
+    if (input == 0) return;  // No key pressed
+    
+    switch (input) {
+        case 'w':
+        case 'W':
+            if (dy != 1) { dx = 0; dy = -1; }  // Can't reverse
+            break;
+        case 's':
+        case 'S':
+            if (dy != -1) { dx = 0; dy = 1; }
+            break;
+        case 'a':
+        case 'A':
+            if (dx != 1) { dx = -1; dy = 0; }
+            break;
+        case 'd':
+        case 'D':
+            if (dx != -1) { dx = 1; dy = 0; }
+            break;
+        case 'q':
+        case 'Q':
+            game_quit = true;
+            break;
+    }
+}
+
+void update_game(void) {
     for (int i = snake_length - 1; i > 0; i--) {
         snake[i] = snake[i - 1];
     }
@@ -171,25 +228,17 @@ void update_game() {
         }
     }
     
+    // Check food collision
     if (snake[0].x == food.x && snake[0].y == food.y) {
         score += 10;
+        
+        // Grow snake
         if (snake_length < MAX_SNAKE_LENGTH) {
             snake_length++;
         }
         
-        bool valid_pos = false;
-        while (!valid_pos) {
-            food.x = rand() % WIDTH;
-            food.y = rand() % HEIGHT;
-            
-            valid_pos = true;
-            for (int i = 0; i < snake_length; i++) {
-                if (food.x == snake[i].x && food.y == snake[i].y) {
-                    valid_pos = false;
-                    break;
-                }
-            }
-        }
+        // Spawn new food
+        spawn_food();
     }
 }
 
@@ -197,64 +246,93 @@ void delay(uint32_t count) {
     for (volatile uint32_t i = 0; i < count * 100000; i++);
 }
 
-int main(void) {
-    init_game();
-    
+void show_title_screen(void) {
     sys_clear_screen();
-    sys_move_cursor(10, 20);
-    char title[] = "SNAKE GAME";
+    
+    sys_move_cursor(8, 15);
+    char title[] = "=== SNAKE GAME ===";
     sys_puts(title, strlen(title), 0x0E);
     
-    sys_move_cursor(12, 15);
+    sys_move_cursor(10, 12);
+    char desc[] = "Eat the food (*) to grow!";
+    sys_puts(desc, strlen(desc), 0x07);
+    
+    sys_move_cursor(11, 12);
+    char desc2[] = "Don't hit walls or yourself!";
+    sys_puts(desc2, strlen(desc2), 0x07);
+    
+    sys_move_cursor(13, 10);
+    char controls[] = "Controls: W=Up A=Left S=Down D=Right";
+    sys_puts(controls, strlen(controls), 0x0B);
+    
+    sys_move_cursor(14, 10);
+    char quit[] = "          Q=Quit";
+    sys_puts(quit, strlen(quit), 0x0B);
+    
+    sys_move_cursor(16, 12);
     char start[] = "Press any key to start...";
     sys_puts(start, strlen(start), 0x0A);
     
-    char key;
-    sys_get_keyboard(&key);
-    
-    int frame_count = 0;
-    
-    while (!game_over) {
-        if (frame_count % 3 == 0) {
-            char input = 0;
-            sys_get_keyboard(&input);
-            
-            if (input == 'w' || input == 'W') {
-                if (dy != 1) { dx = 0; dy = -1; }
-            } else if (input == 's' || input == 'S') {
-                if (dy != -1) { dx = 0; dy = 1; }
-            } else if (input == 'a' || input == 'A') {
-                if (dx != 1) { dx = -1; dy = 0; }
-            } else if (input == 'd' || input == 'D') {
-                if (dx != -1) { dx = 1; dy = 0; }
-            } else if (input == 'q' || input == 'Q') {
-                game_over = true;
-            }
-        }
-        
-        update_game();
-        draw_game();
-        delay(15);
-        frame_count++;
+    // Wait for keypress
+    char key = 0;
+    while (key == 0) {
+        sys_get_keyboard(&key);
+        delay(1);
     }
-    
+}
+
+void show_game_over_screen(void) {
     sys_clear_screen();
-    sys_move_cursor(10, 20);
-    char game_over_text[] = "=== GAME OVER ===";
-    sys_puts(game_over_text, strlen(game_over_text), 0x0C);
     
-    sys_move_cursor(12, 18);
-    char final_score[] = "Final Score: ";
-    sys_puts(final_score, strlen(final_score), 0x0F);
+    sys_move_cursor(10, 15);
+    char go_text[] = "=== GAME OVER ===";
+    sys_puts(go_text, strlen(go_text), 0x0C);
+    
+    sys_move_cursor(12, 15);
+    char score_label[] = "Final Score: ";
+    sys_puts(score_label, strlen(score_label), 0x0F);
+    
     char score_str[12];
     int_to_str(score, score_str);
     sys_puts(score_str, strlen(score_str), 0x0E);
     
-    sys_move_cursor(14, 15);
+    sys_move_cursor(14, 12);
     char exit_msg[] = "Press any key to exit...";
     sys_puts(exit_msg, strlen(exit_msg), 0x07);
     
-    sys_get_keyboard(&key);
+    // Wait for keypress
+    char key = 0;
+    while (key == 0) {
+        sys_get_keyboard(&key);
+        delay(1);
+    }
+}
+
+int main(void) {
+    show_title_screen();
+    init_game();
+    int init_delay = 300;
+    int end_delay = 100;
+    int step = 5;
+    sys_clear_screen();
+    draw_border();
+    
+    while (!game_over && !game_quit) {
+        process_input();
+        update_game();
+        draw_game();
+        int current_delay = init_delay - ((score / 10) * step);
+        if (current_delay < end_delay) current_delay = end_delay;
+        delay(current_delay);
+    }
+    
+    if (game_over && !game_quit) {
+        delay(100);
+        show_game_over_screen();
+    }
+    
+    sys_clear_screen();
+    sys_move_cursor(0, 0);
     
     sys_exit_process(0);
     return 0;
