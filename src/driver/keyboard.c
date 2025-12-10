@@ -51,7 +51,7 @@ static struct KeyboardDriverState keyboard_state;
 
 void get_keyboard_buffer(char *buf){
     *buf = keyboard_state.keyboard_buffer;
-    keyboard_state.keyboard_buffer = '\0';
+    keyboard_state.keyboard_buffer = 0;
 }
 
 void keyboard_state_activate(void){
@@ -68,9 +68,9 @@ bool is_shift_pressed(void){
     return keyboard_state.shift_pressed;
 }
 
-void is_shift_off(void){
-    keyboard_state.shift_pressed = false;
-}
+// void is_shift_off(void){
+//     keyboard_state.shift_pressed = false;
+// }
 
 void keyboard_isr(void) {
     uint8_t scancode = in(KEYBOARD_DATA_PORT);
@@ -142,15 +142,24 @@ void keyboard_isr(void) {
         case KEY_LALT_RELEASE:
             keyboard_state.alt_pressed = false;
             break;
+        case KEY_CAPSLOCK:
+                    keyboard_state.caps_lock_pressed = !keyboard_state.caps_lock_pressed;
+                    break;
 
         default:
+            if (scancode & 0x80) {
+                    break; 
+                }
             if (keyboard_state.keyboard_input_on) {
-                char ascii_char;
+                char ascii_char = 0;
                 if (keyboard_state.shift_pressed)
                     ascii_char = keyboard_scancode_1_to_ascii_map_shift[scancode];
-                else
+                else{
                     ascii_char = keyboard_scancode_1_to_ascii_map[scancode];
-
+                    if (keyboard_state.caps_lock_pressed && ascii_char >= 'a' && ascii_char <= 'z') {
+                        ascii_char -= 32; 
+                    }
+                }
                 if (ascii_char != 0) {
                     keyboard_state.keyboard_buffer = ascii_char;
                 }

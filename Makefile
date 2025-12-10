@@ -109,6 +109,17 @@ snake:
 	@size --target=binary $(OUTPUT_FOLDER)/snake
 	@rm -f *.o
 
+user-clock:
+	@echo "Building user clock..."
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/user-clock.c -o clock.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		crt0.o clock.o -o $(OUTPUT_FOLDER)/clock
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=elf32-i386 \
+		crt0.o clock.o -o $(OUTPUT_FOLDER)/clock_elf
+	@size --target=binary $(OUTPUT_FOLDER)/clock
+	@rm -f *.o
+
 insert-hello: inserter hello-world
 	@echo Inserting hello into root directory...
 	@cd $(OUTPUT_FOLDER); ./inserter hello 2 $(DISK_NAME).bin
@@ -119,5 +130,40 @@ insert-snake: inserter snake
 	@cd $(OUTPUT_FOLDER); ./inserter snake 2 $(DISK_NAME).bin
 	@echo Snake insertion complete...
 
-insert-all: insert-shell insert-hello insert-snake
-	@echo All programs inserted successfully!
+insert-clock: inserter user-clock
+	@echo "Inserting clock into disk..."
+	@cd $(OUTPUT_FOLDER); ./inserter clock 2 $(DISK_NAME).bin
+	@echo "✓ Clock inserted"
+
+# Generate bad_apple_data.h from bad_apple.txt
+bad-apple-header:
+	@echo "Generating bad_apple_data.h from bad_apple.txt..."
+	@python3 src/txt_to_header.py src/bad_apple_short.txt src/bad_apple_data.h
+	@echo "✓ Header generated"
+
+# Compile bad_apple user program
+bad-apple: bad-apple-header
+	@echo "Building Bad Apple player..."
+	@$(ASM) $(AFLAGS) $(SOURCE_FOLDER)/crt0.s -o crt0.o
+	@$(CC)  $(CFLAGS) -fno-pie $(SOURCE_FOLDER)/bad_apple.c -o bad_apple.o
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=binary \
+		crt0.o bad_apple.o -o $(OUTPUT_FOLDER)/badapple
+	@$(LIN) -T $(SOURCE_FOLDER)/user-linker.ld -melf_i386 --oformat=elf32-i386 \
+		crt0.o bad_apple.o -o $(OUTPUT_FOLDER)/badapple_elf
+	@echo "Linking bad_apple object files..."
+	@size --target=binary $(OUTPUT_FOLDER)/badapple
+	@rm -f *.o
+	@echo "✓ Bad Apple compiled"
+
+# Insert bad_apple to disk
+insert-badapple: inserter bad-apple
+	@echo "Inserting badapple into disk..."
+	@cd $(OUTPUT_FOLDER); ./inserter badapple 2 $(DISK_NAME).bin
+	@echo "✓ Bad Apple inserted"
+
+# Update insert-all to include badapple
+insert-all: insert-shell insert-hello insert-snake insert-clock insert-badapple
+	@echo "All programs inserted successfully!"
+
+# Full build with bad apple
+full-build: clean disk iso insert-all

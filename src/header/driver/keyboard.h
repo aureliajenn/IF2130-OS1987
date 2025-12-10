@@ -56,6 +56,7 @@ struct KeyboardDriverState {
     bool ctrl_pressed;
     bool alt_pressed;
     char keyboard_buffer;
+    bool caps_lock_pressed;
 } __attribute((packed));
 
 

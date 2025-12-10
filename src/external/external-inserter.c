@@ -36,128 +36,6 @@ void write_blocks(const void *ptr, uint32_t logical_block_address, uint8_t block
         );
     }
 }
-// Improved manual directory entry creation
-void ensure_directory_entry(uint32_t parent_inode, const char* name, uint8_t name_len) {
-    printf("  Ensuring directory entry for '%s'...\n", name);
-    
-    struct EXT2Inode parent_dir = get_inode(parent_inode);
-    
-    if (parent_dir.i_block[0] == 0) {
-        printf("  ✗ No directory block available (i_block[0] = 0)\n");
-        printf("  Parent inode %u might not be initialized properly\n", parent_inode);
-        return;
-    }
-    
-    printf("  Reading directory block %u...\n", parent_dir.i_block[0]);
-    
-    // Allocate buffer safely
-    uint8_t *dir_buf = malloc(BLOCK_SIZE);
-    if (!dir_buf) {
-        printf("  ✗ Cannot allocate buffer\n");
-        return;
-    }
-    
-    read_blocks(dir_buf, parent_dir.i_block[0], 1);
-    
-    // Check if entry already exists
-    uint32_t offset = 0;
-    uint32_t existing_inode = 0;
-    
-    printf("  Checking existing entries...\n");
-    while (offset + 8 <= BLOCK_SIZE) {
-        struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
-        
-        if (entry->rec_len < 8 || entry->rec_len > BLOCK_SIZE - offset) {
-            printf("  Invalid rec_len=%u at offset=%u, stopping\n", entry->rec_len, offset);
-            break;
-        }
-        
-        if (entry->inode != 0 && entry->name_len == name_len && 
-            entry->name_len <= 255 &&
-            memcmp(entry->name, name, name_len) == 0) {
-            existing_inode = entry->inode;
-            printf("  ✓ Entry already exists (inode %u)\n", existing_inode);
-            free(dir_buf);
-            return;
-        }
-        
-        offset += entry->rec_len;
-    }
-    
-    // Find shell inode
-    uint32_t possible_inodes[] = {3, 4, 5, 6, 7, 8};
-    uint32_t shell_inode = 0;
-    
-    for (int i = 0; i < 6; i++) {
-        struct EXT2Inode test_inode = get_inode(possible_inodes[i]);
-        if (test_inode.i_mode == EXT2_S_IFREG && test_inode.i_size > 0) {
-            shell_inode = possible_inodes[i];
-            printf("  Found shell data at inode %u\n", shell_inode);
-            break;
-        }
-    }
-    
-    if (shell_inode == 0) {
-        printf("  ✗ Could not find shell inode\n");
-        free(dir_buf);
-        return;
-    }
-    
-    // Find last valid entry
-    offset = 0;
-    uint32_t last_offset = 0;
-    
-    while (offset + 8 <= BLOCK_SIZE) {
-        struct EXT2DirectoryEntry* entry = (struct EXT2DirectoryEntry*)(dir_buf + offset);
-        
-        if (entry->rec_len < 8 || entry->rec_len > BLOCK_SIZE - offset) {
-            break;
-        }
-        
-        if (entry->inode != 0) {
-            last_offset = offset;
-        }
-        
-        offset += entry->rec_len;
-    }
-    
-    struct EXT2DirectoryEntry* last_entry = (struct EXT2DirectoryEntry*)(dir_buf + last_offset);
-    
-    // Calculate actual size
-    uint16_t actual = 8 + last_entry->name_len;
-    actual = (actual + 3) & ~3;
-    
-    uint16_t old_rec_len = last_entry->rec_len;
-    uint16_t free_space = old_rec_len - actual;
-    uint16_t needed = 8 + name_len;
-    needed = (needed + 3) & ~3;
-    
-    if (free_space < needed) {
-        printf("  ✗ Not enough space (need %u, have %u)\n", needed, free_space);
-        free(dir_buf);
-        return;
-    }
-    
-    // Split entry
-    last_entry->rec_len = actual;
-    
-    uint32_t new_offset = last_offset + actual;
-    struct EXT2DirectoryEntry* new_entry = (struct EXT2DirectoryEntry*)(dir_buf + new_offset);
-    
-    memset(new_entry, 0, free_space);
-    new_entry->inode = shell_inode;
-    new_entry->name_len = name_len;
-    new_entry->file_type = EXT2_FT_REG_FILE;
-    new_entry->rec_len = free_space;
-    memcpy(new_entry->name, name, name_len);
-    
-    // Write back
-    write_blocks(dir_buf, parent_dir.i_block[0], 1);
-    
-    printf("  ✓ Created entry at offset %u (rec_len=%u)\n", new_offset, free_space);
-    
-    free(dir_buf);
-}
 
 int main(int argc, char *argv[]) {
     if (argc < 4) {
@@ -233,8 +111,9 @@ int main(int argc, char *argv[]) {
 
     if (retcode == 0) {
         printf("✓ SUCCESS: File written successfully\n");
-        printf("\n=== Ensuring directory entry ===\n");
-        ensure_directory_entry(request.parent_inode, request.name, request.name_len);
+        
+        // DO NOT call ensure_directory_entry - write() already handles this!
+        
         // Verify directory entry
         printf("\n=== Verifying directory entry ===\n");
         struct EXT2DriverRequest verify_dir = {
@@ -260,7 +139,9 @@ int main(int argc, char *argv[]) {
                     }
                     printf("' -> inode %u\n", entry->inode);
                     
-                    if (entry->name_len == 5 && memcmp(entry->name, "shell", 5) == 0) {
+                    // Check for the file we just inserted (not hardcoded "shell")
+                    if (entry->name_len == request.name_len && 
+                        memcmp(entry->name, request.name, request.name_len) == 0) {
                         found = true;
                     }
                 }
@@ -268,10 +149,9 @@ int main(int argc, char *argv[]) {
             }
             
             if (!found) {
-                printf("⚠ WARNING: Shell entry not found in directory!\n");
-
+                printf("⚠ WARNING: '%s' entry not found in directory!\n", request.name);
             } else {
-                printf("✓ Shell entry found in directory\n");
+                printf("✓ '%s' entry found in directory\n", request.name);
             }
         }
         

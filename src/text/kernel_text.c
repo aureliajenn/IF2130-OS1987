@@ -2,16 +2,15 @@
 #include "header/text/kernel_text.h"
 #include "header/stdlib/stdtype.h"
 
-// Global cursor position
-static uint8_t cursor_row = 0;
-static uint8_t cursor_col = 0;
+extern uint8_t cursor_row;
+extern uint8_t cursor_col;
 
 /**
  * Scroll the screen up by one line
  */
 static void scroll_screen(void) {
     // Move all lines up by one
-    for (uint8_t row = 0; row < FRAMEBUFFER_HEIGHT - 1; row++) {
+    for (uint8_t row = 0; row < SHELL_HEIGHT - 1; row++) {
         for (uint8_t col = 0; col < FRAMEBUFFER_WIDTH; col++) {
             uint16_t src_offset = ((row + 1) * FRAMEBUFFER_WIDTH + col) * 2;
             uint16_t dst_offset = (row * FRAMEBUFFER_WIDTH + col) * 2;
@@ -24,11 +23,11 @@ static void scroll_screen(void) {
     
     // Clear the last line
     for (uint8_t col = 0; col < FRAMEBUFFER_WIDTH; col++) {
-        framebuffer_write(FRAMEBUFFER_HEIGHT - 1, col, ' ', 0x07, 0x00);
+        framebuffer_write(SHELL_HEIGHT - 1, col, ' ', 0x07, 0x00);
     }
     
     // Move cursor to start of last line
-    cursor_row = FRAMEBUFFER_HEIGHT - 1;
+    cursor_row = SHELL_HEIGHT - 1;
     cursor_col = 0;
 }
 
@@ -39,7 +38,8 @@ static void handle_newline(void) {
     cursor_col = 0;
     cursor_row++;
     
-    if (cursor_row >= FRAMEBUFFER_HEIGHT) {
+    if (cursor_row >= SHELL_HEIGHT) {
+        cursor_row = SHELL_HEIGHT-1;
         scroll_screen();
     }
 }
@@ -108,7 +108,8 @@ void putchar(char c, uint8_t color) {
                     cursor_col = 0;
                     cursor_row++;
                     
-                    if (cursor_row >= FRAMEBUFFER_HEIGHT) {
+                    if (cursor_row >= SHELL_HEIGHT) {
+                        cursor_row = SHELL_HEIGHT - 1;
                         scroll_screen();
                     }
                 }
@@ -154,6 +155,8 @@ void set_cursor_position(uint8_t row, uint8_t col) {
  * @param col Pointer to store column position
  */
 void get_cursor_position(uint8_t *row, uint8_t *col) {
+    extern uint8_t cursor_row;
+    extern uint8_t cursor_col;
     *row = cursor_row;
     *col = cursor_col;
 }

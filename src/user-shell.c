@@ -86,6 +86,9 @@ void sys_get_info_process(struct ProcessControlBlock *buffer, int *count){
     do_syscall(13, (uint32_t)buffer, (uint32_t)count, 0);
 
 }
+void sys_wait_process(uint32_t pid) {
+    do_syscall(17, pid, 0, 0);
+}
 // Shell state
 static char cwd_path[MAX_PATH_LENGTH] = "/";
 static uint32_t cwd_inode = 2; // Root inode
@@ -908,6 +911,8 @@ void cmd_cat(struct Command *cmd) {
     }
 }
 
+static struct ProcessControlBlock _ps_buffer[16];
+
 void cmd_exec(struct Command *cmd) {
     if (cmd->argc < 2) {
         buffer_puts("exec: missing operand\n");
@@ -916,87 +921,110 @@ void cmd_exec(struct Command *cmd) {
     }
 
     char *program_name = cmd->args[1];
-    
+
     if (!validate_filename(program_name)) {
         return;
     }
-    
+
     uint8_t file_type;
     uint32_t file_inode = find_entry_in_dir(cwd_inode, program_name, &file_type);
-    
+
     if (file_inode == 0) {
         buffer_puts("exec: ");
         buffer_puts(program_name);
         buffer_puts(": file not found\n");
         return;
     }
-    
+
     if (file_type != EXT2_FT_REG_FILE) {
         buffer_puts("exec: ");
         buffer_puts(program_name);
         buffer_puts(": not a regular file\n");
         return;
     }
+
+    char name_buffer[8]; 
     
-    struct EXT2DriverRequest req;
-    req.parent_inode = cwd_inode;
-    req.buffer_size = 0; // Kernel will handle loading
-    
-    int name_len = 0;
-    while (program_name[name_len] != '\0' && name_len < 255) {
-        req.name[name_len] = program_name[name_len];
-        name_len++;
+    for (int i = 0; i < 8; i++) name_buffer[i] = 0;
+
+    for (int i = 0; i < 8 && program_name[i] != '\0'; i++) {
+        name_buffer[i] = program_name[i];
     }
-    req.name[name_len] = '\0';
-    req.name_len = name_len;
+
+    struct EXT2DriverRequest req = {
+        .buf          = (void*)0,
+        .name         = name_buffer,
+        .name_len     = strlenCustom(program_name),
+        .parent_inode = cwd_inode,
+        .buffer_size  = 0x100000,
+        .is_directory = false
+    };
     
+
+    buffer_flush();
+
     int32_t result = sys_create_process(&req);
-    
-    switch (result) {
-        case 0: // PROCESS_CREATE_SUCCESS
-            buffer_puts("Process '");
-            buffer_puts(program_name);
-            buffer_puts("' created successfully\n");
-            break;
-        case 1: // PROCESS_CREATE_FAIL_MAX_PROCESS_EXCEEDED
-            buffer_puts("exec: maximum process count exceeded\n");
-            break;
-        case 2: // PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT
-            buffer_puts("exec: invalid entrypoint (not a valid executable)\n");
-            break;
-        case 3: // PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY
-            buffer_puts("exec: not enough memory\n");
-            break;
-        case 4: // PROCESS_CREATE_FAIL_FS_READ_FAILURE
-            buffer_puts("exec: failed to read file from filesystem\n");
-            break;
-        default:
-            buffer_puts("exec: unknown error (code ");
-            buffer_put_uint_dec((uint32_t)result);
-            buffer_puts(")\n");
+
+ 
+    if (result > 0) {
+        int32_t child_pid = result;
+        
+        bool is_background = false;
+        
+        if (strcmp(program_name, "clock") == 0) {
+            is_background = true;
+        }
+        
+        // Optional: Check for "&" at end of command for explicit background
+        // if (cmd->argc >= 3 && strcmp(cmd->args[cmd->argc-1], "&") == 0) {
+        //     is_background = true;
+        // }
+        
+        if (is_background) {
+            buffer_puts("Clock is running...\n");
+        } else {
+            
+            sys_wait_process((uint32_t)child_pid);
+            
+       
+        }
+    } 
+    else {
+        // Error
+        buffer_puts("exec: failed to start '");
+        buffer_puts(program_name);
+        buffer_puts("'\n");
+
+        if (result == -1) {
+            buffer_puts("  -> Maximum process limit reached\n");
+        } else if (result == -2) {
+            buffer_puts("  -> Invalid entry point\n");
+        } else if (result == -3) {
+            buffer_puts("  -> Not enough memory\n");
+        } else if (result == -4) {
+            buffer_puts("  -> Failed to read file\n");
+        }
     }
 }
 
 void cmd_ps(struct Command *cmd) {
-    (void)cmd; // Unused parameter
+    (void)cmd;
     
-    struct ProcessControlBlock process_buffer[16]; // PROCESS_COUNT_MAX = 16
     int process_count = 0;
-    
-    sys_get_info_process(process_buffer, &process_count);
+    sys_get_info_process(_ps_buffer, &process_count);
     
     if (process_count == 0) {
         buffer_puts("No active processes\n");
         return;
     }
     
-    buffer_puts("PID  STATE   NAME\n");
-    buffer_puts("---  ------  --------\n");
+    buffer_puts("PID  STATE    NAME\n");
+    buffer_puts("---  -------  --------\n");
     
     for (int i = 0; i < process_count; i++) {
+        // PID (right-aligned in 3 chars)
         char pid_str[12];
-        int_to_string((int32_t)process_buffer[i].metadata.pid, pid_str);
-        
+        int_to_string((int32_t)_ps_buffer[i].metadata.pid, pid_str);
         int pid_len = strlenCustom(pid_str);
         for (int j = 0; j < 3 - pid_len; j++) {
             buffer_putchar(' ');
@@ -1004,18 +1032,20 @@ void cmd_ps(struct Command *cmd) {
         buffer_puts(pid_str);
         buffer_puts("  ");
         
+        // State
         const char *state_str;
-        switch (process_buffer[i].metadata.cur_state) {
-            case 0: state_str = "READY "; break;  // READY
-            case 1: state_str = "RUN   "; break;  // RUNNING
-            case 2: state_str = "BLOCK "; break;  // BLOCKED
-            default: state_str = "???   "; break;
+        switch (_ps_buffer[i].metadata.cur_state) {
+            case 0:  state_str = "READY  "; break;
+            case 1:  state_str = "RUNNING"; break;
+            case 2:  state_str = "BLOCKED"; break;
+            default: state_str = "???    "; break;
         }
         buffer_puts((char*)state_str);
         buffer_puts("  ");
         
-        for (int j = 0; j < 8 && process_buffer[i].metadata.name[j] != '\0'; j++) {
-            buffer_putchar(process_buffer[i].metadata.name[j]);
+        // Name
+        for (int j = 0; j < 8 && _ps_buffer[i].metadata.name[j] != '\0'; j++) {
+            buffer_putchar(_ps_buffer[i].metadata.name[j]);
         }
         
         buffer_putchar('\n');
@@ -1031,16 +1061,13 @@ void cmd_kill(struct Command *cmd) {
     
     char *pid_str = cmd->args[1];
     
-    int i = 0;
-    if (pid_str[0] == '-') i = 1; // Allow negative (though PID shouldn't be)
-    
+    // Validate PID is a number
     bool is_valid = true;
-    while (pid_str[i] != '\0') {
+    for (int i = 0; pid_str[i] != '\0'; i++) {
         if (pid_str[i] < '0' || pid_str[i] > '9') {
             is_valid = false;
             break;
         }
-        i++;
     }
     
     if (!is_valid || pid_str[0] == '\0') {
@@ -1052,19 +1079,24 @@ void cmd_kill(struct Command *cmd) {
     
     uint32_t pid = (uint32_t)string_to_int(pid_str);
     
+    // Don't allow killing shell (PID 1)
+    if (pid == 1) {
+        buffer_puts("kill: cannot kill shell\n");
+        return;
+    }
+    
     int32_t result = sys_process_destroy(pid);
     
     if (result == 1) {
         buffer_puts("Process ");
         buffer_puts(pid_str);
-        buffer_puts(" terminated successfully\n");
+        buffer_puts(" terminated\n");
     } else {
-        buffer_puts("kill: failed to terminate process ");
+        buffer_puts("kill: process ");
         buffer_puts(pid_str);
-        buffer_puts(" (process not found or cannot be killed)\n");
+        buffer_puts(" not found\n");
     }
 }
-
 
 // Built-in command: cp
 bool cp_file_in_dir(uint32_t src_parent, const char *src_name, uint32_t dst_parent, const char *dst_name) {
@@ -2213,6 +2245,7 @@ void cmd_clear(struct Command *cmd) {
     (void)cmd;
     sys_clear_screen();
 }
+
 // Execute a single command
 void execute_command(struct Command *cmd, const char *input) {
     if (cmd->argc == 0) return;
@@ -2247,10 +2280,27 @@ void execute_command(struct Command *cmd, const char *input) {
     } 
     else if (strcmp(name, "exec") == 0) {
         cmd_exec(cmd);
+    }
+    else if(strcmp(name, "clock") == 0){
+        struct Command temp_cmd;
+        temp_cmd.argc = 2;
+        temp_cmd.args[0] = "exec";  
+        temp_cmd.args[1] = "clock";  
+        temp_cmd.args[2] = NULL;
+        
+        cmd_exec(&temp_cmd);    
     } else if (strcmp(name, "ps") == 0) {
         cmd_ps(cmd);
     } else if (strcmp(name, "kill") == 0) {
         cmd_kill(cmd);
+    } else if (strcmp(name, "badapple") == 0) {
+        // Shortcut: "badapple" = "exec badapple"
+        struct Command temp_cmd;
+        temp_cmd.argc = 2;
+        temp_cmd.args[0] = "exec";  
+        temp_cmd.args[1] = "badapple";  
+        temp_cmd.args[2] = NULL;
+        cmd_exec(&temp_cmd); 
     } else if (strcmp(name, "help") == 0) {
         buffer_puts("Available commands:\n");
         buffer_puts("  cd <dir>             - Change directory\n");
@@ -2267,6 +2317,8 @@ void execute_command(struct Command *cmd, const char *input) {
         buffer_puts("  exec <program>       - Execute a program\n");
         buffer_puts("  ps                   - List running processes\n");
         buffer_puts("  kill <pid>           - Terminate a process\n");
+        buffer_puts("  clock                - Turn on Clock on this shell\n");
+        buffer_puts("  bad apple            - Play Bad Apple in ASCII\n");      
         buffer_puts("  clear                - Clear screen\n");
         buffer_puts("  help                 - Show this help\n");
     } else {
@@ -2311,6 +2363,10 @@ void show_splash() {
     sys_puts("\n", 1, 0x0F);
 }
 
+// Main REPL loop
+struct Token tokens[MAX_TOKENS];
+struct Command commands[MAX_COMMANDS];
+
 int main(void) {
     // Activate keyboard
     sys_activate_keyboard();
@@ -2321,10 +2377,6 @@ int main(void) {
     
     // Show splash screen
     show_splash();
-    
-    // Main REPL loop
-    struct Token tokens[MAX_TOKENS];
-    struct Command commands[MAX_COMMANDS];
     
     while (true) {
         // Clear buffers

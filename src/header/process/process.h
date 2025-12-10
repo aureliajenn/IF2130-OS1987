@@ -39,11 +39,11 @@
 #define CPU_EFLAGS_FLAG_ALTER_INSTRUCTION  0x80000000
 
 // Return code constant for process_create_user_process()
-#define PROCESS_CREATE_SUCCESS                   0
-#define PROCESS_CREATE_FAIL_MAX_PROCESS_EXCEEDED 1
-#define PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT   2
-#define PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY    3
-#define PROCESS_CREATE_FAIL_FS_READ_FAILURE      4
+// Now returns positive PID on success, negative on error
+#define PROCESS_CREATE_FAIL_MAX_PROCESS_EXCEEDED -1
+#define PROCESS_CREATE_FAIL_INVALID_ENTRYPOINT   -2
+#define PROCESS_CREATE_FAIL_NOT_ENOUGH_MEMORY    -3
+#define PROCESS_CREATE_FAIL_FS_READ_FAILURE      -4
 
 typedef enum PROCESS_STATE {
     READY,
@@ -54,12 +54,6 @@ typedef enum PROCESS_STATE {
 
 /**
  * Contain information needed for task to be able to get interrupted and resumed later
- *
- * @param cpu                         All CPU register state
- * @param eip                         CPU instruction counter to resume execution
- * @param eflags                      Flag register to load before resuming the execution
- * @param page_directory_virtual_addr CPU register CR3, containing pointer to active page directory
- *
  */
 struct Context {
     struct CPURegister cpu;
@@ -71,17 +65,14 @@ struct Context {
 
 /**
  * Structure data containing information about a process
- *
- * @param metadata Process metadata, contain various information about process
- * @param context  Process context used for context saving & switching
- * @param memory   Memory used for the process
  */
 struct ProcessControlBlock {
     struct {
         PROCESS_STATE cur_state;         
         uint32_t pid;                 
         char name[8];
-        bool active;                 
+        bool active;
+        uint32_t waiting_for_pid;    
     } metadata;
 
     struct Context context;
@@ -109,20 +100,15 @@ extern struct ProcessState process_manager_state;
  */
 struct ProcessControlBlock* process_get_current_running_pcb_pointer(void);
 
-void getActivePCB(struct ProcessControlBlock* ptr,int* count);
+void getActivePCB(struct ProcessControlBlock* ptr, int* count);
 
 /**
  * Create new user process and setup the virtual address space.
- * All available return code is defined with macro "PROCESS_CREATE_*"
  * 
- * @note          This procedure assumes no reentrancy in ISR
  * @param request Appropriate read request for the executable
- * @return        Process creation return code
+ * @return        Positive PID on success, negative error code on failure
  */
 int32_t process_create_user_process(struct EXT2DriverRequest request);
-
-int32_t process_execute_by_name(char* process_name);
-
 
 /**
  * Destroy process then release page directory and process control block
@@ -131,5 +117,19 @@ int32_t process_execute_by_name(char* process_name);
  * @return    True if process destruction success
  */
 bool process_destroy(uint32_t pid);
+
+/**
+ * Block current process waiting for child to exit
+ * 
+ * @param child_pid PID of process to wait for
+ */
+void process_wait_for(uint32_t child_pid);
+
+/**
+ * Unblock any process waiting for the given PID (called on process exit)
+ * 
+ * @param exited_pid PID of process that just exited
+ */
+void process_unblock_waiting_for(uint32_t exited_pid);
 
 #endif
