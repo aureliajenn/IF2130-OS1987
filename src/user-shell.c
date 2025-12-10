@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include "header/filesystem/ext2.h"
 #include "header/process/process.h"
 #include "header/stdlib/stdtype.h"
@@ -2213,7 +2214,109 @@ void cmd_clear(struct Command *cmd) {
     (void)cmd;
     sys_clear_screen();
 }
-// Execute a single command
+
+// Load ascii frames stored in a single file in cwd, separated by line "--FRAME--\n"
+// Returns 0 on success, non-zero on failure. Caller must free frames via free_ascii_frames.
+int load_ascii_frames_from_file(const char *basename, char ***out_frames, int *out_count) {
+    if (!basename || !out_frames || !out_count) return -1;
+
+    // Read file blocks same as cmd_cat
+    struct BlockBuffer buf[BLOCK_COUNT];
+    struct EXT2DriverRequest r = {
+        .buf = buf,
+        .name = (char*)basename,
+        .name_len = strlenCustom(basename),
+        .parent_inode = cwd_inode,
+        .buffer_size = BLOCK_SIZE * BLOCK_COUNT,
+        .is_directory = false
+    };
+    int8_t rc;
+    sys_read(&r, &rc);
+    if (rc != 0) return rc;
+
+    // Copy to contiguous buffer (ensure null termination)
+    uint32_t total = BLOCK_SIZE * BLOCK_COUNT;
+    char *big = malloc(total + 1);
+    if (!big) return -1;
+    memset(big, 0, total + 1);
+    memcpy(big, (char*)buf, total);
+
+    // Count frames by scanning delimiter
+    const char *delim = "\n--FRAME--\n";
+    int frames_alloc = 256;
+    char **frames = malloc(sizeof(char*) * frames_alloc);
+    int fcount = 0;
+
+    char *p = big;
+    char *start = p;
+    while (*p) {
+        char *pos = strstr(p, delim);
+        if (!pos) {
+            // last frame (or only frame)
+            // trim trailing nulls
+            size_t len = strlen(start);
+            char *fr = malloc(len + 1);
+            if (!fr) break;
+            memcpy(fr, start, len + 1);
+            if (fcount >= frames_alloc) {
+                frames_alloc *= 2;
+                frames = realloc(frames, sizeof(char*) * frames_alloc);
+            }
+            frames[fcount++] = fr;
+            break;
+        } else {
+            size_t len = pos - start;
+            char *fr = malloc(len + 1);
+            if (!fr) break;
+            memcpy(fr, start, len);
+            fr[len] = '\0';
+            if (fcount >= frames_alloc) {
+                frames_alloc *= 2;
+                frames = realloc(frames, sizeof(char*) * frames_alloc);
+            }
+            frames[fcount++] = fr;
+            p = pos + strlen(delim);
+            start = p;
+        }
+    }
+
+    free(big);
+
+    *out_frames = frames;
+    *out_count = fcount;
+    return 0;
+}
+
+void free_ascii_frames(char **frames, int count) {
+    if (!frames) return;
+    for (int i = 0; i < count; i++) {
+        if (frames[i]) free(frames[i]);
+    }
+    free(frames);
+}
+
+void play_ascii_frames(char **frames, int count, int fps) {
+    if (!frames || count <= 0) return;
+    // compute busy-wait delay loop count (kalibrasi empiris)
+    // Anda mungkin mengganti busy loop ini jika ada syscall sleep
+    uint32_t delay_loops = 400000; // kurangi/tingkatkan sesuai kecepatan emulator
+
+    uint32_t ms_per_frame = (fps > 0) ? (1000 / fps) : 83;
+    // crude loop: number of busy iterations proportional to ms_per_frame
+    uint32_t loop_for_ms = delay_loops * (ms_per_frame / 16 + 1);
+
+    for (int i = 0; i < count; i++) {
+        sys_clear_screen();
+        // draw at (0,0)
+        sys_move_cursor(0, 0);
+        char *f = frames[i];
+        // send frame via sys_puts in chunks if needed
+        sys_puts(f, strlenCustom(f), 0x0F);
+        // busy wait
+        for (volatile uint32_t t = 0; t < loop_for_ms; t++) { __asm__ volatile(""); }
+    }
+}
+
 void execute_command(struct Command *cmd, const char *input) {
     if (cmd->argc == 0) return;
     
@@ -2225,12 +2328,11 @@ void execute_command(struct Command *cmd, const char *input) {
         cmd_ls(cmd);
     } else if (strcmp(name, "mkdir") == 0) {
         cmd_mkdir(cmd);
-    } 
-     else if (strcmp(name, "touch") == 0) {
+    } else if (strcmp(name, "touch") == 0) {
         cmd_touch(cmd);
     } else if (strcmp(name, "echo") == 0) {
         cmd_echo(cmd);
-    }else if (strcmp(name, "cat") == 0) {
+    } else if (strcmp(name, "cat") == 0) {
         cmd_cat(cmd);
     } else if (strcmp(name, "cp") == 0) {
         cmd_cp(cmd);
@@ -2244,13 +2346,32 @@ void execute_command(struct Command *cmd, const char *input) {
         cmd_grep(cmd, input);
     } else if (strcmp(name, "clear") == 0) {
         cmd_clear(cmd);
-    } 
-    else if (strcmp(name, "exec") == 0) {
+    } else if (strcmp(name, "exec") == 0) {
         cmd_exec(cmd);
     } else if (strcmp(name, "ps") == 0) {
         cmd_ps(cmd);
     } else if (strcmp(name, "kill") == 0) {
         cmd_kill(cmd);
+    } else if (strcmp(name, "bad apple") == 0) {
+        if (cmd->argc >= 2 && strcmp(cmd->args[1], "apple") == 0) {
+            char **frames = NULL;
+            int count = 0;
+            int r = load_ascii_frames_from_file("bad_apple.txt", &frames, &count);
+            if (r != 0 || count == 0) {
+                buffer_puts("bad apple: cannot load frames (make sure other/bad_apple.txt exists)\n");
+            } else {
+                // optional: parse optional fps flag
+                int fps = 12;
+                if (cmd->argc >= 4 && strcmp(cmd->args[2], "--fps") == 0) {
+                    fps = string_to_int(cmd->args[3]);
+                    if (fps <= 0) fps = 12;
+                }
+                play_ascii_frames(frames, count, fps);
+                free_ascii_frames(frames, count);
+            }
+        } else {
+            buffer_puts("Usage: bad apple\n");
+        }
     } else if (strcmp(name, "help") == 0) {
         buffer_puts("Available commands:\n");
         buffer_puts("  cd <dir>             - Change directory\n");
@@ -2267,7 +2388,7 @@ void execute_command(struct Command *cmd, const char *input) {
         buffer_puts("  exec <program>       - Execute a program\n");
         buffer_puts("  ps                   - List running processes\n");
         buffer_puts("  kill <pid>           - Terminate a process\n");
-        buffer_puts("  clear                - Clear screen\n");
+        buffer_puts("  bad apple            - Play Bad Apple in ASCII\n");        buffer_puts("  clear                - Clear screen\n");
         buffer_puts("  help                 - Show this help\n");
     } else {
         buffer_puts(name);
