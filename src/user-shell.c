@@ -4,6 +4,7 @@
 #include "header/process/process.h"
 #include "header/stdlib/stdtype.h"
 #include "header/stdlib/string.h"
+#include "header/path/path.h"
 
 // Shell constants
 #define MAX_NAME_LEN 255
@@ -13,6 +14,8 @@
 #define OUTPUT_BUFFER_SIZE 8192
 #define MAX_PATH_LENGTH 256
 #define BLOCK_COUNT 16
+
+extern PathEnvironment global_path_env;
 
 // do_syscall wrapper
 void do_syscall(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx) {
@@ -2246,6 +2249,54 @@ void cmd_clear(struct Command *cmd) {
     sys_clear_screen();
 }
 
+void cmd_export(struct Command *cmd) {
+    if (cmd->argc < 2) {
+        buffer_puts("Usage: export PATH+=<dir> | export PATH-=<dir> | export PATH\n");
+        return;
+    }
+    
+    char *arg = cmd->args[1];
+    
+    // Show current PATH
+    if (strcmp(arg, "PATH") == 0) {
+        buffer_puts("PATH directories:\n");
+        for (uint32_t i = 0; i < global_path_env.count; i++) {
+            buffer_puts("  ");
+            buffer_puts(global_path_env.paths[i]);
+            buffer_puts("\n");
+        }
+        return;
+    }
+    
+    // Add to PATH
+    if (strncmp(arg, "PATH+=", 6) == 0) {
+        char *dir = arg + 6;
+        if (path_add(dir) == 0) {
+            buffer_puts("Added '");
+            buffer_puts(dir);
+            buffer_puts("' to PATH\n");
+        } else {
+            buffer_puts("Failed to add to PATH\n");
+        }
+        return;
+    }
+    
+    // Remove from PATH
+    if (strncmp(arg, "PATH-=", 6) == 0) {
+        char *dir = arg + 6;
+        if (path_remove(dir) == 0) {
+            buffer_puts("Removed '");
+            buffer_puts(dir);
+            buffer_puts("' from PATH\n");
+        } else {
+            buffer_puts("Failed to remove from PATH\n");
+        }
+        return;
+    }
+    
+    buffer_puts("Invalid export syntax\n");
+}
+
 // Execute a single command
 void execute_command(struct Command *cmd, const char *input) {
     if (cmd->argc == 0) return;
@@ -2301,6 +2352,8 @@ void execute_command(struct Command *cmd, const char *input) {
         temp_cmd.args[1] = "badapple";  
         temp_cmd.args[2] = NULL;
         cmd_exec(&temp_cmd); 
+    } else if (strcmp(name, "export") == 0) {
+        cmd_export(cmd);
     } else if (strcmp(name, "help") == 0) {
         buffer_puts("Available commands:\n");
         buffer_puts("  cd <dir>             - Change directory\n");
@@ -2323,6 +2376,16 @@ void execute_command(struct Command *cmd, const char *input) {
         buffer_puts("  help                 - Show this help\n");
     } else {
         buffer_puts(name);
+        char *resolved = path_resolve(name, cwd_inode);
+        if (resolved != NULL) {
+            struct Command temp_cmd;
+            temp_cmd.argc = 2;
+            temp_cmd.args[0] = "exec";
+            temp_cmd.args[1] = resolved;
+            temp_cmd.args[2] = NULL;
+            cmd_exec(&temp_cmd);
+            return;
+        }
         buffer_puts(": command not found\n");
     }
 }

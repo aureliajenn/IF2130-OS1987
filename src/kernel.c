@@ -16,6 +16,8 @@
 #include "header/process/process.h"
 #include "header/scheduler/scheduler.h"
 #include "header/clock/clock.h"
+#include "header/path/path.h"
+
 
 void kernel_setup(void) {
     load_gdt(&_gdt_gdtr);
@@ -25,6 +27,8 @@ void kernel_setup(void) {
     framebuffer_clear();
     framebuffer_set_cursor(0, 0);
     initialize_filesystem_ext2();
+    path_init();
+    puts("[*] PATH initialized\n", 21, 0x0A);
     gdt_install_tss();
     set_tss_register();
     
